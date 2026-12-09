@@ -68,7 +68,7 @@ Unix `unzip`/`zip` semantics, including symlink preservation.
 
 ### Check your setup
 
-New in the source checkout after 0.2.0:
+Available since 0.3.0:
 
 ```bash
 forge doctor
@@ -99,7 +99,7 @@ disk, use `forge patch --patches /path/to/definition.yaml` instead.
 
 ## Verify it works
 
-New in the source checkout after 0.2.0, the bundled demo runs offline:
+Since 0.3.0, the bundled demo runs offline:
 
 ```bash
 forge demo
@@ -113,17 +113,17 @@ runs in a temporary directory and is removed afterward. It requires `zip`
 and `unzip`; no Apple tools, signing credentials, downloads, or device are
 needed. This tests the patch engine, not installation on a real iPhone.
 
-### Released 0.2.0 quickstart
+### Released 0.3.0 quickstart
 
-This example is tested against release **0.2.0** and uses fixtures pinned to
+This example is tested against release **0.3.0** and uses fixtures pinned to
 that release. No app of your own needed yet — the repository ships a synthetic test
 fixture you can patch immediately after installing:
 
 ```bash
-curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.2.0/fixtures/synthetic_app.ipa
-curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.2.0/fixtures/patches/example.yaml
+curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.3.0/fixtures/synthetic_app.ipa
+curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.3.0/fixtures/patches/example.yaml
 mkdir -p assets && curl -Lo assets/patched_asset.txt \
-  https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.2.0/fixtures/patches/assets/patched_asset.txt
+  https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.3.0/fixtures/patches/assets/patched_asset.txt
 
 forge inspect synthetic_app.ipa
 forge patch --ipa synthetic_app.ipa --patches example.yaml \

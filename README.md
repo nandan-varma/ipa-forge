@@ -48,8 +48,8 @@ pipx install ipa-forge     # recommended: isolated, globally available `forge` c
 # or: pip install ipa-forge   (inside your own virtualenv)
 ```
 
-This installs the `forge` CLI — `forge --version` to confirm. In the source
-checkout after 0.2.0, `forge doctor` checks prerequisites and `forge demo`
+This installs the `forge` CLI — `forge --version` to confirm. Since 0.3.0,
+`forge doctor` checks prerequisites and `forge demo`
 runs an offline synthetic patch-and-verify exercise without credentials. Full install
 options (uv, editable/source installs for development) and requirements are
 at [Installation](https://ipa-forge.nandan.fyi/docs/installation).
@@ -117,10 +117,10 @@ Try it against the repo's synthetic test fixture — no real app required, and
 no need to clone the repo, just download the files:
 
 ```bash
-curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.2.0/fixtures/synthetic_app.ipa
-curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.2.0/fixtures/patches/example.yaml
+curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.3.0/fixtures/synthetic_app.ipa
+curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.3.0/fixtures/patches/example.yaml
 mkdir -p assets && curl -Lo assets/patched_asset.txt \
-  https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.2.0/fixtures/patches/assets/patched_asset.txt
+  https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.3.0/fixtures/patches/assets/patched_asset.txt
 
 forge patch --ipa synthetic_app.ipa --patches example.yaml \
   --identity "Apple Development" --profile <your .mobileprovision> \
