@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
 ### Added
 
 - Versioned `--json` results and structured operational errors for core
@@ -16,9 +18,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   optional definition linting, GUI discovery checks, and JSON output.
 - `forge schema` and a published JSON Schema for patch-definition editors
   and agents; CI checks that the published schema matches package models.
+- Device installation supports release builds and repeatable log sessions.
 
 ### Fixed
 
+- Device-install recovery preserves existing app data.
+- Updated Spotify and YouTube patch-set references with their latest fixes.
+- Installation and automation docs now describe the features shipped in 0.3.0,
+  with release-pinned quickstart fixtures and corrected release-guide links.
+- Updated the documentation site's Next.js dependency to address the open
+  security advisories.
 - Relative output paths are resolved before archive repacking changes its
   working directory. Native archive failures retain diagnostics without
   contaminating JSON stdout.
