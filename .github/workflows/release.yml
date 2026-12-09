@@ -3,7 +3,7 @@ name: Release
 # Cut a release by tagging a commit on main: bump `version` in
 # pyproject.toml in a normal PR, merge it, then on main run
 #   git tag vX.Y.Z && git push origin vX.Y.Z
-# See docs/releasing.md for the full checklist (including the one-time
+# See docs/content/docs/releasing.mdx for the full checklist (including the one-time
 # PyPI Trusted Publisher + GitHub environment setup this workflow needs).
 
 on:
@@ -60,7 +60,7 @@ jobs:
   # PyPI exchanges the id-token this job mints for a short-lived upload
   # credential, scoped to this exact repo+workflow+environment. Requires a
   # one-time "pending publisher" added on the PyPI project page -- see
-  # docs/releasing.md.
+  # docs/content/docs/releasing.mdx.
   publish:
     needs: build
     runs-on: ubuntu-latest
