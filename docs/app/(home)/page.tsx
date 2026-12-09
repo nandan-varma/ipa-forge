@@ -1,10 +1,15 @@
 import Link from "next/link";
 import type { Metadata } from "next";
 import { Tab, Tabs } from "fumadocs-ui/components/tabs";
+import { CopyPromptButton } from "@/components/ai/copy-prompt-button";
 
 export const metadata: Metadata = {
   alternates: { canonical: "/" },
 };
+
+const agentPrompt = `Use https://ipa-forge.nandan.fyi/llms.txt.
+Here's a decrypted App.ipa, and here's the specific
+feature I want changed: <describe it>.`;
 
 const features = [
   {
@@ -82,10 +87,9 @@ export default function HomePage() {
             Give an agent a decrypted IPA and this prompt:
           </p>
           <pre className="mt-3 overflow-x-auto rounded-lg border bg-fd-card p-3 text-xs sm:p-4 sm:text-sm">
-            <code>{`Use https://ipa-forge.nandan.fyi/llms.txt.
-Here's a decrypted App.ipa, and here's the specific
-feature I want changed: <describe it>.`}</code>
+            <code>{agentPrompt}</code>
           </pre>
+          <CopyPromptButton prompt={agentPrompt} />
           <p className="mt-3 text-xs text-fd-muted-foreground">
             Every page is plain Markdown (append <code>.md</code>, or see{" "}
             <a href="/llms.txt" className="underline">

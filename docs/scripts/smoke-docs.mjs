@@ -40,6 +40,7 @@ try {
   const home = await read("/", "text/html");
   assert.match(home, /<link rel="canonical" href="https:\/\/ipa-forge\.nandan\.fyi"/);
   assert.match(home, /application\/ld\+json/);
+  assert.match(home, /<button\b[^>]*>[\s\S]*?Copy prompt<\/button>/);
   const robots = await read("/robots.txt", "text/plain");
   assert.match(robots, /Sitemap: https:\/\/ipa-forge\.nandan\.fyi\/sitemap.xml/);
   const sitemap = await read("/sitemap.xml", "application/xml");
