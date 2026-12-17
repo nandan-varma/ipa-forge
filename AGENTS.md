@@ -12,8 +12,9 @@ standard-structure `.ipa` that AltStore Classic can install/refresh.
 
 ## Documentation map
 
-`docs/` is a published Fumadocs (Next.js) site — source content lives in
-`docs/content/docs/*.mdx`, deployed separately from the Python package (its
+`docs/` is a published Fumadocs site running on vinext — source content lives in
+`docs/content/docs/*.mdx`, deployed separately from the Python package as the
+Cloudflare Worker `ipa-forge-docs` at `ipa-forge.nandan.fyi` (`cd docs && npm run deploy`, its
 own `docs/package.json`, not part of `pip install`). Route by task, don't
 read everything:
 

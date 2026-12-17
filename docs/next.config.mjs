@@ -1,15 +1,11 @@
-import { createMDX } from "fumadocs-mdx/next";
-
-const withMDX = createMDX();
-
-/** @type {import('next').NextConfig} */
 const config = {
   reactStrictMode: true,
-  images: {
-    remotePatterns: [{ hostname: "avatars.githubusercontent.com" }],
-  },
   async rewrites() {
     return [
+      {
+        source: "/docs.md",
+        destination: "/llms.mdx/docs",
+      },
       {
         source: "/docs/:path*.md",
         destination: "/llms.mdx/docs/:path*",
@@ -18,4 +14,4 @@ const config = {
   },
 };
 
-export default withMDX(config);
+export default config;

@@ -3,4 +3,10 @@ node_modules/
 .source/
 next-env.d.ts
 *.tsbuildinfo
-.vercel
+/dist/
+.vinext/
+.cloudflare/
+.wrangler
+.dev.vars*
+!.dev.vars.example
+worker-configuration.d.ts
