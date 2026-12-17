@@ -74,6 +74,7 @@ jobs:
           cache: npm
           cache-dependency-path: docs/package-lock.json
       - run: npm ci
+      - run: npm run types:check
       - run: npm run build
       - run: npm run lint:links
       - run: npm run test:smoke

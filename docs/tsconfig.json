@@ -17,11 +17,6 @@
     "isolatedModules": true,
     "jsx": "react-jsx",
     "incremental": true,
-    "plugins": [
-      {
-        "name": "next"
-      }
-    ],
     "paths": {
       "@/.source/*": [
         "./.source/*"
@@ -37,7 +32,7 @@
     "**/*.tsx",
     ".next/types/**/*.ts",
     ".source/**/*.ts",
-    ".next/dev/types/**/*.ts"
+    ".cloudflare/types"
   ],
   "exclude": [
     "node_modules"
