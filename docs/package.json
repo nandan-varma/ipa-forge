@@ -28,6 +28,10 @@
     "react-server-dom-webpack": "^19.3.1",
     "vinext": "^1.4.9"
   },
+  "//overrides": "fflate is pinned to 0.7.3 by satori 0.33.5, which vinext 1.4.9 pins via @vercel/og 1.0.3; no upstream release allows 0.7.5 yet.",
+  "overrides": {
+    "fflate": "^0.7.5"
+  },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.1.1",
     "@tailwindcss/postcss": "^4.1.13",
