@@ -5,6 +5,41 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-18
+
+### Fixed
+
+- Preserved plist XML/binary format and permissions on edits; shared atomic
+  file writes preserve existing modes and run validation before publishing.
+  Manifest, exported source, analysis output, resource/binary edits, and
+  LIEF dylib rewrites now publish atomically.
+- Fixed hook signature verification missing float/double width mismatches and
+  added ABI bit-width parameterization for 32/64-bit `NSInteger`/`CGFloat`.
+- Unified Mach-O slice selection (thin binaries validate explicit `arch:`;
+  unsupported arm64e/non-arm64 thin slices fail cleanly) and added a shared
+  read-only arm64 Mach-O image core with section bounds validation.
+- Added deterministic patch planning: canonical phase ordering, a single
+  planned dry-run gate used by dry-run and apply, conflict detection for
+  overlapping add/remove/modify paths, and matching manifest operation order
+  and planned file lists.
+- Reconciled scalar/list/dict entitlements against profile authorization
+  (bool/string/dict/int) instead of copying scalar values blindly.
+- Tightened `verify-output`: added files and modified non-binary files require
+  a recorded `output_sha256`; binary replay still works without it.
+- Split the IL2CPP reader into a package, streamed ARM64 code scans, removed
+  dead fields/cache entries (bumped IL2CPP cache format), unified ObjC/IL2CPP
+  caching with a restricted unpickler, private cache directories, unique
+  atomic temp writes, and shared cache stats/clear helpers.
+- Added canonical path helpers across manifests, archive/export paths,
+  patch resolution, and executable labels; added a central `IpaForgeError`
+  taxonomy and a patch-operation registry (loader no longer uses an
+  isinstance chain; apply order comes from each operation's `phase`).
+- Hardened the GUI: lazy work directory state, threadpool-offloaded blocking
+  work, streamed uploads with size limits, generic 500 responses with logging,
+  and optional GUI dependencies via the `ipa-forge[gui]` extra.
+- Updated CLI error handling, doctor checks, workflow action versions, docs,
+  and scripts; added regression tests for the audit fixes.
+
 ## [0.4.0] - 2026-12-18
 
 ### Fixed

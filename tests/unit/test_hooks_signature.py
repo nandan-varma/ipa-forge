@@ -6,6 +6,8 @@ compiled, passed `forge hooks verify`, and would have corrupted memory."""
 
 from __future__ import annotations
 
+import pytest
+
 from ipa_forge.hooks.scan import parse_block_literal
 from ipa_forge.hooks.signature import check_block_signature, split_encoding
 
@@ -77,3 +79,22 @@ def test_parse_block_literal_without_return_or_params():
     assert parse_block_literal(", ^(id self) {", 0) == (None, ["id self"])
     assert parse_block_literal(", ^{ x(); }", 0) is None
     assert parse_block_literal(", someBlockVar)", 0) is None
+
+
+def test_float_and_double_width_mismatch_is_flagged():
+    # Method returns double (d) and takes float; block returns float -> return mismatch.
+    issues = check_block_signature("d16@0:8f12", "float", ["id self", "float x"])
+    assert issues and "return" in issues[0] and "32-bit" in issues[0] and "64-bit" in issues[0]
+    assert check_block_signature("d16@0:8f12", "double", ["id self", "float x"]) == []
+    # Argument mismatch in the other direction.
+    issues = check_block_signature("v16@0:8d12", "void", ["id self", "float x"])
+    assert issues and "argument 1" in issues[0] and "32-bit" in issues[0]
+
+
+def test_32_bit_abi_widths_for_nsinteger_and_cgfloat():
+    assert check_block_signature("f16@0:8", "CGFloat", ["id self"])  # 64-bit CGFloat is 8 bytes
+    assert check_block_signature("f16@0:8", "CGFloat", ["id self"], abi_bits=32) == []
+    assert check_block_signature("q16@0:8", "NSInteger", ["id self"]) == []
+    assert check_block_signature("q16@0:8", "NSInteger", ["id self"], abi_bits=32)  # NSInteger is 4 bytes on 32-bit
+    with pytest.raises(ValueError, match="abi_bits"):
+        check_block_signature("v16@0:8", "void", ["id self"], abi_bits=16)

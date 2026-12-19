@@ -14,10 +14,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ipa_forge.errors import IpaForgeError
 from ipa_forge.signing.backend import decode_provisioning_profile
 
 
-class ProfileError(Exception):
+class ProfileError(IpaForgeError):
     pass
 
 
@@ -136,7 +137,7 @@ class ProfilePool:
     def select_for(self, bundle_id: str) -> tuple[ProvisioningProfile, Path]:
         exact = [e for e in self.entries if e[0].bundle_id_pattern == bundle_id]
         if len(exact) > 1:
-            # F5: silently picking the first of several equally-valid profiles
+            # Silently picking the first of several equally-valid profiles
             # would mask a configuration mistake -- fail loudly instead.
             raise ProfileError(
                 f"multiple supplied profiles authorize '{bundle_id}': " + ", ".join(sorted(e[0].name for e in exact))

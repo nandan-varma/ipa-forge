@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
 from ipa_forge.manifest import sha256_of
+from ipa_forge.paths import InvalidPathError, app_relative_from_manifest_path, archive_app_name
 
 
 def _inventory(archive: ZipFile) -> set[str]:
@@ -17,42 +18,13 @@ def _inventory(archive: ZipFile) -> set[str]:
     return set(names)
 
 
-def _validate_relative(path: str) -> str:
-    if not isinstance(path, str):
-        raise TypeError("manifest file paths must be strings")
-    if not path or "\0" in path or "\\" in path:
-        raise ValueError(f"invalid manifest file path: {path!r}")
-    if path.startswith("/"):
-        raise ValueError(f"invalid manifest file path: {path}")
-    pure = PurePosixPath(path)
-    if pure.is_absolute() or ".." in pure.parts or str(pure) == ".":
-        raise ValueError(f"invalid manifest file path: {path}")
-    return str(pure)
-
-
 def _archive_path(path: str, prefix: str) -> str:
-    # Older manifests recorded temporary extraction paths (absolute, containing
-    # /Payload/<App>.app/). New ones are relative to the app root. Only treat a
-    # leading Payload/ or an absolute legacy path as archive-rooted; a nested
-    # .app/ component in an app-relative path (Watch/Watch.app/...) is data.
-    if not isinstance(path, str):
-        raise TypeError("manifest file paths must be strings")
-    if path.startswith("Payload/"):
-        clean = _validate_relative(path)
-        if not clean.startswith(prefix):
-            raise ValueError(f"manifest file path is outside the app bundle: {path}")
-        return clean
-    if path.startswith("/"):
-        marker = "/Payload/"
-        if marker not in path:
-            raise ValueError(f"invalid legacy manifest file path: {path}")
-        tail = path.split(marker, 1)[1]
-        clean = _validate_relative("Payload/" + tail)
-        if not clean.startswith(prefix):
-            raise ValueError(f"manifest file path is outside the app bundle: {path}")
-        return clean
-    clean = _validate_relative(path)
-    return prefix + clean
+    app_name = archive_app_name(prefix)
+    try:
+        relative = app_relative_from_manifest_path(path, app_name)
+    except InvalidPathError as e:
+        raise ValueError(str(e)) from e
+    return prefix + (relative + "/" if path.endswith("/") and relative else relative)
 
 
 def _manifest_paths(manifest: dict, key: str) -> list[str]:
@@ -68,7 +40,10 @@ def verify_output(base: Path, output: Path, manifest_path: Path | None = None) -
         raise TypeError("manifest must be a JSON object")
     if manifest_path is not None and manifest.get("input_sha256") != sha256_of(base):
         raise ValueError("base IPA SHA-256 does not match manifest")
-    if manifest.get("output_sha256") and manifest["output_sha256"] != sha256_of(output):
+    output_digest = manifest.get("output_sha256")
+    if output_digest is not None and not isinstance(output_digest, str):
+        raise ValueError("manifest output_sha256 must be a string or null")
+    if output_digest and output_digest != sha256_of(output):
         raise ValueError("output IPA SHA-256 does not match manifest")
     with ZipFile(base) as old, ZipFile(output) as new:
         old_names, new_names = _inventory(old), _inventory(new)
@@ -116,6 +91,15 @@ def verify_output(base: Path, output: Path, manifest_path: Path | None = None) -
                 if name not in modified:
                     raise ValueError(f"{name}: binary edit is not declared modified")
                 binary_ops.setdefault(name, []).append(op)
+        if not output_digest:
+            if added_paths:
+                raise ValueError("manifest output_sha256 is required to verify added files")
+            non_replay_modified = sorted(modified - set(binary_ops))
+            if non_replay_modified:
+                raise ValueError(
+                    "manifest output_sha256 is required to verify modified non-binary files: "
+                    + ", ".join(non_replay_modified)
+                )
         for name in sorted(old_names & new_names):
             if name in binary_ops:
                 before, after = old.read(name), new.read(name)

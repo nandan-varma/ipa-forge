@@ -9,11 +9,12 @@ on version mismatch without blocking.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from ipa_forge.patch.loader import PatchLoadError, load_patch_definition
-from ipa_forge.patch.schema import VersionExact
+from ipa_forge.patch.schema import VersionExact, VersionRange
 
 _DEFAULT_PATCHES_DIR = Path(__file__).resolve().parent.parent / "patches"
 
@@ -21,8 +22,6 @@ _DEFAULT_PATCHES_DIR = Path(__file__).resolve().parent.parent / "patches"
 def patches_root() -> Path:
     """The patch-set root; overridable via IPA_FORGE_PATCHES_DIR (tests use
     a temporary tree instead of the repo's patch sets)."""
-    import os
-
     override = os.environ.get("IPA_FORGE_PATCHES_DIR")
     return Path(override) if override else _DEFAULT_PATCHES_DIR
 
@@ -32,13 +31,18 @@ class PatchSet:
     name: str  # directory name, e.g. "myapp"
     definition: Path  # path to the canonical <app>.yaml
     bundle_id: str
-    version_spec: str  # "exact: 21.32.4" or "min: … max: …" summary
+    target_version: VersionExact | VersionRange
+
+    @property
+    def version_spec(self) -> str:
+        version = self.target_version
+        if isinstance(version, VersionExact):
+            return f"exact: {version.exact}"
+        return f"min: {version.min} max: {version.max}"
 
     @property
     def version_exact(self) -> str | None:
-        # only exact specs are interesting for the GUI warning
-        spec = self.version_spec
-        return spec.split("exact: ", 1)[1].strip("'\"") if "exact:" in spec else None
+        return self.target_version.exact if isinstance(self.target_version, VersionExact) else None
 
 
 def discover_patch_sets(patches_dir: Path | None = None) -> list[PatchSet]:
@@ -57,16 +61,12 @@ def discover_patch_sets(patches_dir: Path | None = None) -> list[PatchSet]:
             definition = load_patch_definition(candidate)
         except PatchLoadError:
             continue  # not a definition we can parse; skip
-        version = definition.target.version
-        spec = (
-            f"exact: {version.exact}" if isinstance(version, VersionExact) else f"min: {version.min} max: {version.max}"
-        )
         sets.append(
             PatchSet(
                 name=app_dir.name,
                 definition=candidate,
                 bundle_id=definition.target.bundle_id,
-                version_spec=spec,
+                target_version=definition.target.version,
             )
         )
     return sets

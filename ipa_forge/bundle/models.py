@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from ipa_forge.paths import app_relative_from_archive_path
+
 MachOKind = Literal["main", "framework", "dylib", "appex", "watch_app", "other"]
 
 
@@ -30,6 +32,11 @@ class MachOTarget:
     """CFBundleIdentifier of the owning bundle, for kinds that have their own Info.plist and can
     carry their own embedded.mobileprovision (main, appex, watch_app). None for framework/dylib/other,
     which are signed but never embed a profile of their own."""
+
+    @property
+    def app_relative(self) -> str:
+        """Path relative to the app bundle root (the manifest vocabulary)."""
+        return app_relative_from_archive_path(self.bundle_relative)
 
 
 @dataclass

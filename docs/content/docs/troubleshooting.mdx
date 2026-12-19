@@ -229,14 +229,19 @@ The input isn't a standard-structure IPA. ipa-forge requires exactly one
 
 ## GUI problems
 
-- **`identity is required unless dry_run is set` / `at least one provisioning
-  profile is required unless dry_run is set` (400)** — uncheck "Dry run only"
-  and fill the signing fields, or tick it to validate without signing.
-- **Zip upload errors** — the zip must contain exactly **one** top-level
-  `.yaml`/`.yml`/`.json`; entries escaping the extraction directory are
-  rejected (zip-slip guard); oversized archives are refused.
-- **Download link missing** — dry runs produce no artifact, so there is no
-  download button.
+- **`identity is required for signed output` / `at least one profile is
+  required for signed output` (400)** — the GUI form always produces unsigned
+  output for AltStore; use `forge patch --identity --profile` (or the
+  `/patch` API's `identity`/`profile` form fields with `no_sign=false`)
+  when you need a signed IPA.
+- **IPA upload errors** — the uploaded file must be a standard-structure IPA
+  with exactly one `Payload/<App>.app`; malformed/oversized uploads return a
+  JSON 400 error.
+- **Download link missing** — dry-run API responses produce no artifact, so
+  there is no download URL or button.
+- **`GUI dependencies are not installed`** — install the optional extra:
+  `pip install "ipa-forge[gui]"` (or
+  `pipx inject ipa-forge fastapi uvicorn python-multipart`).
 - The GUI binds `127.0.0.1` only. If `forge gui` fails to start with
   "address already in use", another instance (or an older build) is on that
   port — stop it or pass `--port`.

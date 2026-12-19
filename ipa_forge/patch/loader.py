@@ -8,23 +8,13 @@ from pathlib import Path
 import yaml
 from pydantic import ValidationError
 
+from ipa_forge.errors import IpaForgeError
 from ipa_forge.patch.base import PatchOperation
-from ipa_forge.patch.binary import BinaryReplaceOp
-from ipa_forge.patch.dylib import DylibInjectOp
-from ipa_forge.patch.plist import PlistEditOp
-from ipa_forge.patch.resource import ResourceAddOp, ResourceRemoveOp, ResourceReplaceOp
-from ipa_forge.patch.schema import (
-    BinaryReplaceSpec,
-    DylibInjectSpec,
-    PatchDefinition,
-    PlistEditSpec,
-    ResourceAddSpec,
-    ResourceRemoveSpec,
-    ResourceReplaceSpec,
-)
+from ipa_forge.patch.registry import build_operation
+from ipa_forge.patch.schema import PatchDefinition
 
 
-class PatchLoadError(Exception):
+class PatchLoadError(IpaForgeError):
     """Raised when the patch-definition file cannot be read, parsed as YAML, or validated."""
 
 
@@ -77,45 +67,9 @@ def load_patch_definition(path: Path) -> PatchDefinition:
     except ValidationError as e:
         # Surface schema violations as a single-line actionable error rather
         # than letting pydantic's multi-line ValidationError escape as a
-        # traceback (F2).
+        # traceback.
         raise PatchLoadError(f"patch definition '{path}' is invalid: {_validation_error_details(e)}") from e
 
 
 def build_operations(definition: PatchDefinition) -> list[PatchOperation]:
-    ops: list[PatchOperation] = []
-    for spec in definition.patches:
-        if isinstance(spec, BinaryReplaceSpec):
-            ops.append(
-                BinaryReplaceOp(
-                    op_id=spec.id,
-                    executable=spec.executable,
-                    pattern=spec.pattern,
-                    replacement=spec.replacement,
-                    expected_matches=spec.expected_matches,
-                    arch=spec.arch,
-                    note=spec.note,
-                    symbol=spec.symbol,
-                )
-            )
-        elif isinstance(spec, ResourceReplaceSpec):
-            ops.append(ResourceReplaceOp(op_id=spec.id, path=spec.path, source=spec.source))
-        elif isinstance(spec, ResourceAddSpec):
-            ops.append(ResourceAddOp(op_id=spec.id, path=spec.path, source=spec.source))
-        elif isinstance(spec, ResourceRemoveSpec):
-            ops.append(ResourceRemoveOp(op_id=spec.id, path=spec.path))
-        elif isinstance(spec, DylibInjectSpec):
-            ops.append(
-                DylibInjectOp(
-                    op_id=spec.id,
-                    executable=spec.executable,
-                    install_name=spec.install_name,
-                    arch=spec.arch,
-                    load_command=spec.load_command,
-                )
-            )
-        elif isinstance(spec, PlistEditSpec):
-            ops.append(PlistEditOp(op_id=spec.id, action=spec.action, key=spec.key, value=spec.value, path=spec.path))
-        else:
-            # Unreachable via the pydantic discriminated union in patch/schema.py
-            raise TypeError(f"unknown patch spec type: {spec!r}")
-    return ops
+    return [build_operation(spec) for spec in definition.patches]

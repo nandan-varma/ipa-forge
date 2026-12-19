@@ -27,7 +27,7 @@ def test_analyze_objc_binary_class_methods(objc_macho_binary: Path) -> None:
 
 
 def test_analyze_fat_binary_thins_to_arm64(fat_macho_binary: Path) -> None:
-    # lipo thinning must not crash; a C-only binary has no classes but parses
+    # arm64 slicing must not crash; a C-only binary has no classes but parses
     analysis = analyze_macho(fat_macho_binary)
     assert analysis.main_executable is not None
 

@@ -3,14 +3,15 @@
 
 from __future__ import annotations
 
-import os
 import plistlib
-import tempfile
 from pathlib import Path
 from typing import Any
 
+from ipa_forge.errors import IpaForgeError
+from ipa_forge.fileio import atomic_write_bytes
 
-class PlistError(ValueError):
+
+class PlistError(ValueError, IpaForgeError):
     """Raised when a plist is malformed or missing required app metadata."""
 
 
@@ -23,15 +24,15 @@ def read_plist(path: Path) -> dict[str, Any]:
 
 
 def write_plist(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    tmp_path = Path(tmp_name)
+    fmt = plistlib.FMT_XML
     try:
-        with os.fdopen(fd, "wb") as f:
-            plistlib.dump(data, f)
-        tmp_path.replace(path)
-    finally:
-        tmp_path.unlink(missing_ok=True)
+        existing = path.read_bytes()[:8]
+    except OSError:
+        existing = b""
+    if existing.startswith(b"bplist"):
+        fmt = plistlib.FMT_BINARY
+    payload = plistlib.dumps(data, fmt=fmt)
+    atomic_write_bytes(path, payload)
 
 
 def validate_info_plist(info_plist: object) -> None:

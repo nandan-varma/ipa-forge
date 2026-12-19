@@ -5,9 +5,10 @@ from __future__ import annotations
 
 from ipa_forge.bundle.models import AppBundle
 from ipa_forge.bundle.plist import PlistError, validate_info_plist
+from ipa_forge.errors import IpaForgeError
 
 
-class BundleValidationError(Exception):
+class BundleValidationError(IpaForgeError):
     pass
 
 

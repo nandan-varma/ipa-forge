@@ -8,12 +8,15 @@ import stat
 import zipfile
 from pathlib import Path
 
+from ipa_forge.bundle.ipa import extract_ipa
+from ipa_forge.errors import IpaForgeError
+
 MAX_ARCHIVE_ENTRIES = 200_000
 MAX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024 * 1024
 MAX_SYMLINK_TARGET_BYTES = 4096
 
 
-class IpaValidationError(Exception):
+class IpaValidationError(IpaForgeError):
     pass
 
 
@@ -29,6 +32,15 @@ def _validated_entry_name(info: zipfile.ZipInfo) -> str:
     if is_dir and not name.endswith("/"):
         raise IpaValidationError(f"IPA directory entry is malformed: {name}")
     return name
+
+
+def validate_and_extract(ipa: Path, dest: Path) -> Path:
+    """Validate archive structure and extract; raises ValueError on bad input."""
+    try:
+        validate_ipa_structure(ipa)
+    except IpaValidationError as e:
+        raise ValueError(str(e)) from e
+    return extract_ipa(ipa, dest)
 
 
 def validate_ipa_structure(ipa_path: Path) -> str:
@@ -97,13 +109,6 @@ def validate_ipa_structure(ipa_path: Path) -> str:
             for link, resolved in symlinks.items():
                 if not resolved.startswith(app_prefix) or resolved == app_prefix.rstrip("/"):
                     raise IpaValidationError(f"IPA symlink {link!r} points outside {app_prefix}")
-                for name in names:
-                    if name.startswith(link + "/"):
-                        raise IpaValidationError(f"IPA embeds files through symlink {link!r}")
-
-            # Reject entries that use a symlink directory as a path prefix even
-            # if the symlink target points inside the app.
-            for link in symlinks:
                 if any(name.startswith(link + "/") for name in names):
                     raise IpaValidationError(f"IPA embeds files through symlink {link!r}")
             return app_name

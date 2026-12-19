@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Literal
 
 from ipa_forge.hooks.verify import HookDecl
 
@@ -173,13 +174,15 @@ def scan_hook_sources(dylib_src: Path) -> list[HookDecl]:
             sel = sel or sel2
             if not cls or not sel:
                 continue
-            hook_kind = "class" if kind == "Class" else "instance"  # ConfigBool hooks the getter -> instance
+            hook_kind: Literal["instance", "class"] = (
+                "class" if kind == "Class" else "instance"
+            )  # ConfigBool hooks the getter -> instance
             block = parse_block_literal(text, m.end())
             decls.append(
                 HookDecl(
                     cls,
                     sel,
-                    hook_kind,  # type: ignore[arg-type]
+                    hook_kind,
                     added=is_add,
                     block_return=block[0] if block else None,
                     block_params=block[1] if block else None,

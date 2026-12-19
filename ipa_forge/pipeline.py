@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import tempfile
 import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -16,12 +18,19 @@ from ipa_forge.bundle.ipa import extract_ipa, load_bundle, repack_ipa
 from ipa_forge.bundle.models import AppBundle
 from ipa_forge.bundle.plist import PlistError
 from ipa_forge.bundle.rename import rename_bundle_ids
+from ipa_forge.errors import IpaForgeError
 from ipa_forge.hooks.verify import HookDecl, verify_hooks
 from ipa_forge.hooks.verify import blocking as hook_blocking
 from ipa_forge.machO.objc import analyze_bundle
 from ipa_forge.manifest import Manifest, ProfileManifestEntry, sha256_of
 from ipa_forge.patch.base import PatchContext
-from ipa_forge.patch.engine import PatchValidationError, apply_all, dry_run_all
+from ipa_forge.patch.engine import (
+    PatchConflictError,
+    PatchPlan,
+    PatchValidationError,
+    apply_plan,
+    plan_all,
+)
 from ipa_forge.patch.loader import PatchLoadError, build_operations, load_patch_definition
 from ipa_forge.patch.resolver import resolve_definitions, target_matches
 from ipa_forge.patch.schema import PatchDefinition
@@ -34,8 +43,30 @@ from ipa_forge.validators.bundle_validator import BundleValidationError, validat
 from ipa_forge.validators.ipa_validator import IpaValidationError, validate_ipa_structure
 
 
-class PipelineError(Exception):
+class PipelineError(IpaForgeError):
     pass
+
+
+@contextmanager
+def _pipeline_stage(
+    prefix: str,
+    errors: tuple[type[Exception], ...],
+    *,
+    bare: tuple[type[Exception], ...] = (),
+) -> Iterator[None]:
+    """Convert an expected stage failure into a clean PipelineError.
+
+    ``bare`` errors already carry a user-facing message and are not prefixed;
+    the remaining ``errors`` get ``"<stage>: <detail>"``.
+    """
+    try:
+        yield
+    except PipelineError:
+        raise
+    except bare as e:
+        raise PipelineError(str(e)) from e
+    except errors as e:
+        raise PipelineError(f"{prefix}: {e}" if prefix else str(e)) from e
 
 
 @dataclass
@@ -136,25 +167,23 @@ def run_pipeline(
         work_dir = Path(tmp)
 
         # Stages 1-3: validate + extract, inventory, parse Info.plist
-        try:
+        with _pipeline_stage(
+            "input IPA validation failed",
+            (OSError, ValueError, PlistError, BundleValidationError, subprocess.CalledProcessError),
+            bare=(IpaValidationError,),
+        ):
             validate_ipa_structure(ipa_path)
             app_path = extract_ipa(ipa_path, work_dir / "extracted")
             bundle = load_bundle(app_path)
             validate_bundle(bundle)
-        except IpaValidationError as e:
-            raise PipelineError(str(e)) from e
-        except (OSError, ValueError, PlistError, BundleValidationError, subprocess.CalledProcessError) as e:
-            raise PipelineError(f"input IPA validation failed: {e}") from e
 
         # Stage 4: resolve applicable patch definitions (bundle_id + version match)
-        try:
+        with _pipeline_stage("", (PatchLoadError,)):
             definition = load_patch_definition(patch_definition_path)
-        except PatchLoadError as e:
-            raise PipelineError(str(e)) from e
         matched = resolve_definitions(bundle, [definition], ignore_version=allow_version_mismatch)
         ops = [op for d in matched for op in build_operations(d)]
         if not ops:
-            # F1: a single user-supplied definition that matches nothing is
+            # A single user-supplied definition that matches nothing is
             # almost always a mistake (typo'd bundle id or version range).
             # Warn in dry-run so version-gate checks still work; refuse to
             # produce an unpatched IPA in a real run.
@@ -191,15 +220,9 @@ def run_pipeline(
         ctx = PatchContext(bundle=bundle, patch_source_dir=patch_definition_path.parent)
 
         # Stage 5: dry-run gate -- hard fail before anything mutates
-        try:
-            dry_results = dry_run_all(ops, ctx)
-        except (OSError, ValueError) as e:
-            raise PipelineError(f"patch dry-run failed: {e}") from e
-        failed_dry = [r for r in dry_results if r.status != "dry_run_ok"]
-        if failed_dry:
-            raise PipelineError(
-                "patch dry-run validation failed: " + "; ".join(f"{r.op_id}: {r.message}" for r in failed_dry)
-            )
+        with _pipeline_stage("", (PatchValidationError, PatchConflictError, OSError, ValueError)):
+            plan: PatchPlan = plan_all(ops, ctx)
+        dry_results = plan.results()
 
         if dry_run:
             manifest = Manifest.from_patch_results(
@@ -209,10 +232,8 @@ def run_pipeline(
             return PipelineResult(manifest=manifest, output_path=None)
 
         # Stages 6-8: apply resources -> binary patches -> dylib injection (fixed order)
-        try:
-            results = apply_all(ops, ctx)
-        except (PatchValidationError, OSError, ValueError) as e:
-            raise PipelineError(str(e)) from e
+        with _pipeline_stage("patch application failed", (OSError, ValueError)):
+            results = apply_plan(plan, ctx)
         failed_apply = [r for r in results if r.status == "failed"]
         if failed_apply:
             raise PipelineError(
@@ -222,19 +243,17 @@ def run_pipeline(
         # Stage 8b: optional AltStore-style re-identification (<id>.<suffix>),
         # after patching so definitions still match the original bundle id.
         if bundle_id_suffix:
-            try:
+            with _pipeline_stage("bundle id rename failed", (OSError, ValueError)):
                 rename_bundle_ids(app_path, bundle.bundle_id, f"{bundle.bundle_id}.{bundle_id_suffix}")
-            except (OSError, ValueError) as e:
-                raise PipelineError(f"bundle id rename failed: {e}") from e
 
         # Stage 9: re-inventory and re-validate post-mutation -- resource ops
         # can remove nested bundles (PlugIns/, Watch/) or add dylibs, and
         # signing must walk what is actually on disk, not the stage-2 snapshot.
-        try:
+        with _pipeline_stage(
+            "patched bundle validation failed", (OSError, ValueError, PlistError, BundleValidationError)
+        ):
             bundle = load_bundle(app_path)
             validate_bundle(bundle)
-        except (OSError, ValueError, PlistError, BundleValidationError) as e:
-            raise PipelineError(f"patched bundle validation failed: {e}") from e
 
         # Stage 10: emit manifest, before signing
         manifest = Manifest.from_patch_results(
@@ -247,16 +266,17 @@ def run_pipeline(
             # their own signing (and profile generation) at install time.
             # Strip stale seals/profiles left by a signed input IPA so the
             # payload really is unsigned.
-            try:
+            with _pipeline_stage(
+                "unsigned repackaging failed",
+                (OSError, ValueError, IpaValidationError, BundleValidationError, ArchiveValidationError),
+            ):
                 _strip_existing_signatures(app_path)
                 repack_ipa(bundle.extraction_root, output_path)
                 validate_final_archive(output_path, work_dir / "final_check", expect_profile=False)
-            except (OSError, ValueError, IpaValidationError, BundleValidationError, ArchiveValidationError) as e:
-                raise PipelineError(f"unsigned repackaging failed: {e}") from e
             manifest.output_sha256 = sha256_of(output_path)
             return PipelineResult(manifest=manifest, output_path=output_path)
 
-        try:
+        with _pipeline_stage("", (ProfileError, SigningBackendError, PlistError, OSError, ValueError)):
             # Stage 11: load + validate provisioning profile(s)
             profiles = load_profile_pool(profile_paths)
             main_profile, _ = profiles.select_for(bundle.bundle_id)
@@ -295,19 +315,16 @@ def run_pipeline(
                 raise PipelineError(
                     "codesign verification failed: " + "; ".join(f"{v.target}: {v.message}" for v in failed_verify)
                 )
-        except (ProfileError, SigningBackendError, PlistError, OSError, ValueError) as e:
-            raise PipelineError(str(e)) from e
 
         # Stage 16: repackage
-        try:
+        with _pipeline_stage("repackaging failed", (OSError,)):
             repack_ipa(bundle.extraction_root, output_path)
-        except OSError as e:
-            raise PipelineError(f"repackaging failed: {e}") from e
 
         # Stage 17: final validation -- re-extract the produced IPA from scratch
-        try:
+        with _pipeline_stage(
+            "final archive validation failed",
+            (OSError, ValueError, IpaValidationError, BundleValidationError, ArchiveValidationError),
+        ):
             validate_final_archive(output_path, work_dir / "final_check")
             manifest.output_sha256 = sha256_of(output_path)
-        except (OSError, ValueError, IpaValidationError, BundleValidationError, ArchiveValidationError) as e:
-            raise PipelineError(f"final archive validation failed: {e}") from e
         return PipelineResult(manifest=manifest, output_path=output_path, verify_results=verify_results)

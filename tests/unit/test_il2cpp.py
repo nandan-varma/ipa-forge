@@ -101,7 +101,6 @@ def test_il2cpp_cli_queries(tmp_path: Path) -> None:
         binary="Game",
         metadata_version=31,
         method_names={0x1000: "Shop.Enchant", 0x1020: "UI.Confirm"},
-        namespaces={},
         function_starts=[0x1000, 0x1020],
         functions={
             0x1000: il2cpp.FunctionXrefs(0x1000, [il2cpp.Reference(0x1004, "string", "enchantments")]),
@@ -126,3 +125,62 @@ def test_il2cpp_cli_queries(tmp_path: Path) -> None:
             assert expected in result.output
         result = runner.invoke(cli_app, ["analysis", "il2cpp", "--app-dir", str(tmp_path), "--methods", "["])
         assert result.exit_code == 1
+
+
+def test_il2cpp_index_cache_round_trip_and_bypass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FORGE_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("FORGE_NO_CACHE", raising=False)
+    app = tmp_path / "Game.app"
+    (app / "Data" / "Managed" / "Metadata").mkdir(parents=True)
+    (app / "Data" / "Managed" / "Metadata" / "global-metadata.dat").write_bytes(b"metadata")
+    (app / "Game").write_bytes(b"binary")
+    index = il2cpp.Il2CppIndex(
+        binary="Game",
+        metadata_version=31,
+        method_names={0x10: "A.B"},
+        function_starts=[0x10],
+        functions={},
+        string_literal_count=0,
+        method_count=0,
+    )
+    calls = []
+
+    def fake_build(binary: Path, metadata: Path) -> il2cpp.Il2CppIndex:
+        calls.append((binary, metadata))
+        return index
+
+    monkeypatch.setattr("ipa_forge.analysis.il2cpp.service.build_index", fake_build)
+    first = il2cpp.index_for_app(app, "Game")
+    second = il2cpp.index_for_app(app, "Game")
+    assert len(calls) == 1
+    assert first == second == index
+    entries = list((tmp_path / "cache" / "il2cpp").glob("v2-*.pickle"))
+    assert len(entries) == 1
+    monkeypatch.setenv("FORGE_NO_CACHE", "1")
+    il2cpp.index_for_app(app, "Game")
+    assert len(calls) == 2
+
+
+def test_il2cpp_macho_rejects_section_outside_file() -> None:
+    data = bytearray(184)
+    struct.pack_into("<8I", data, 0, 0xFEEDFACF, 0x0100000C, 0, 2, 1, 152, 0, 0)
+    struct.pack_into("<2I16s4Q4I", data, 32, 0x19, 152, b"__TEXT", 0x1000, 0x200, 0, 0x200, 0, 0, 1, 0)
+    struct.pack_into(
+        "<16s16s2QIIIIIIII",
+        data,
+        104,
+        b"__text",
+        b"__TEXT",
+        0x1040,
+        16,
+        0x1000,
+        0,
+        0,
+        0,
+        0x80000000,
+        0,
+        0,
+        0,
+    )
+    with pytest.raises(il2cpp.Il2CppError, match="outside the file"):
+        il2cpp.MachOImage(bytes(data))

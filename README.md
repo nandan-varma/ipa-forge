@@ -48,6 +48,12 @@ pipx install ipa-forge     # recommended: isolated, globally available `forge` c
 # or: pip install ipa-forge   (inside your own virtualenv)
 ```
 
+Add the optional GUI dependencies when you want `forge gui`:
+
+```bash
+pipx install "ipa-forge[gui]"   # or: pip install "ipa-forge[gui]"
+```
+
 This installs the `forge` CLI — `forge --version` to confirm. Since 0.3.0,
 `forge doctor` checks prerequisites and `forge demo`
 runs an offline synthetic patch-and-verify exercise without credentials. Full install
@@ -58,11 +64,11 @@ at [Installation](https://ipa-forge.nandan.fyi/docs/installation).
 
 - Python 3.11+
 - `unzip` for IPA extraction; `zip` for producing output archives.
-- macOS with Xcode Command Line Tools for signing and Objective-C metadata
-  analysis (`hooks`, `analysis classdump`, and `analysis diff`).
-  `inspect`, `validate`, `lint`, `analysis strings/symbols/security/il2cpp`,
-  and patches without a `hooks:` section can run on Linux with the required
-  archive tools. See [Installation](https://ipa-forge.nandan.fyi/docs/installation).
+- macOS with Xcode Command Line Tools (`codesign`/`security`) for real signing.
+  Inspection, patching, hook/class-dump analysis, and IL2CPP analysis are
+  pure Python/LIEF after extraction, so they can run on Linux with the
+  required archive tools. See
+  [Installation](https://ipa-forge.nandan.fyi/docs/installation).
 - For real signing: a codesigning identity in your Keychain
   (`security find-identity -v -p codesigning`) and a matching
   `.mobileprovision`, obtained the normal way through Xcode or AltServer's
@@ -76,7 +82,7 @@ and set `IPA_FORGE_PATCHES_DIR=/path/to/patches` when launching `forge gui`.
 The PyPI package includes no third-party patch sets. See
 [patch-set setup](https://ipa-forge.nandan.fyi/docs/usage#the-web-gui).
 
-1. **Launch the GUI**: `forge gui` → open <http://127.0.0.1:8765>
+1. **Launch the GUI**: `forge gui` (after `pip install "ipa-forge[gui]"`) → open <http://127.0.0.1:8765>
 2. **Drop your .ipa** into the box. The GUI detects the app and the matching
    patch set, shows a small warning if the patch set targets a different
    version (patching is still allowed — hook verification is the safety
@@ -117,10 +123,10 @@ Try it against the repo's synthetic test fixture — no real app required, and
 no need to clone the repo, just download the files:
 
 ```bash
-curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.4.0/fixtures/synthetic_app.ipa
-curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.4.0/fixtures/patches/example.yaml
+curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.4.1/fixtures/synthetic_app.ipa
+curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.4.1/fixtures/patches/example.yaml
 mkdir -p assets && curl -Lo assets/patched_asset.txt \
-  https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.4.0/fixtures/patches/assets/patched_asset.txt
+  https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.4.1/fixtures/patches/assets/patched_asset.txt
 
 forge patch --ipa synthetic_app.ipa --patches example.yaml \
   --identity "Apple Development" --profile <your .mobileprovision> \

@@ -77,7 +77,7 @@ def sign_bundle(
             if target.bundle_id:
                 profile, profile_path = profiles.select_for(target.bundle_id)
                 validate_identity_matches_profile(profile, identity)
-                # F6: legacy single-profile mode uses the lone profile for
+                # Legacy single-profile mode uses the lone profile for
                 # every target even when it doesn't authorize this one -- warn
                 # so a mismatched extension doesn't silently ship uninstallable.
                 if len(profiles.entries) == 1 and not bundle_id_matches(profile.bundle_id_pattern, target.bundle_id):

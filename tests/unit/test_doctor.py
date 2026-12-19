@@ -27,8 +27,8 @@ def test_doctor_explains_missing_requested_tools(monkeypatch):
     assert result.exit_code == 1
     data = json.loads(result.stdout)
     assert not data["ok"]
-    assert any(c["name"] == "otool" and c["remedy"] for c in data["checks"])
     assert any(c["name"] == "codesign" and not c["ok"] for c in data["checks"])
+    assert not any(c["name"] in {"lipo", "otool"} for c in data["checks"])
 
 
 def test_doctor_gui_reports_empty_root(monkeypatch, tmp_path: Path):
@@ -40,7 +40,7 @@ def test_doctor_gui_reports_empty_root(monkeypatch, tmp_path: Path):
     assert "IPA_FORGE_PATCHES_DIR" in check["remedy"]
 
 
-def test_doctor_definition_requires_hook_tools(monkeypatch, tmp_path: Path):
+def test_doctor_definition_with_hooks_needs_no_apple_tools(monkeypatch, tmp_path: Path):
     definition = tmp_path / "patch.yaml"
     definition.write_text(
         "target: {bundle_id: example, version: {exact: '1'}}\npatches:\n"
@@ -48,11 +48,11 @@ def test_doctor_definition_requires_hook_tools(monkeypatch, tmp_path: Path):
         "  - {class: Example, selector: method}\n"
     )
     monkeypatch.setattr(
-        "ipa_forge.cli.doctor.shutil.which", lambda tool: None if tool == "otool" else f"/usr/bin/{tool}"
+        "ipa_forge.cli.doctor.shutil.which", lambda tool: f"/usr/bin/{tool}" if tool in {"zip", "unzip"} else None
     )
     result = runner.invoke(app, ["doctor", "--definition", str(definition), "--json"])
-    assert result.exit_code == 1
-    assert any(c["name"] == "otool" and not c["ok"] for c in json.loads(result.stdout)["checks"])
+    assert result.exit_code == 0, result.output
+    assert {c["name"] for c in json.loads(result.stdout)["checks"]} == {"definition", "zip", "unzip"}
 
 
 def test_doctor_missing_definition_is_structured(tmp_path: Path):

@@ -6,8 +6,11 @@ from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
 
+from ipa_forge.errors import IpaForgeError
+from ipa_forge.paths import InvalidPathError, normalize_relative
 
-class BundlePathError(Exception):
+
+class BundlePathError(IpaForgeError):
     """Raised when a bundle-relative path would escape the app bundle root."""
 
 
@@ -21,10 +24,11 @@ def _relative_parts(relative: str) -> tuple[str, ...]:
         raise BundlePathError(f"destination '{relative}' must be bundle-relative")
     if any(part == ".." for part in pure.parts):
         raise BundlePathError(f"destination '{relative}' escapes the app bundle root")
-    parts = tuple(part for part in pure.parts if part not in ("", "."))
-    if not parts:
-        raise BundlePathError("bundle-relative path must name a file or directory inside the bundle")
-    return parts
+    try:
+        normalized = normalize_relative(relative)
+    except InvalidPathError as e:
+        raise BundlePathError(str(e)) from e
+    return tuple(normalized.split("/"))
 
 
 def validate_bundle_relative_path(relative: str) -> None:

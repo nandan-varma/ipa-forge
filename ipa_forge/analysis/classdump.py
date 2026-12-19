@@ -132,13 +132,11 @@ def render_analysis(
     """Render every class/protocol/category in `analysis` as class-dump text,
     optionally restricted to one class name or a substring/regex search over
     class names."""
-    import re as _re
-
     classes = sorted(analysis.classes.values(), key=lambda c: c.name)
     if class_filter:
         classes = [c for c in classes if c.name == class_filter]
     elif search:
-        pat = _re.compile(search)
+        pat = re.compile(search)
         classes = [c for c in classes if pat.search(c.name)]
 
     blocks: list[str] = []
