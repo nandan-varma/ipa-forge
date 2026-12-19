@@ -117,10 +117,10 @@ Try it against the repo's synthetic test fixture — no real app required, and
 no need to clone the repo, just download the files:
 
 ```bash
-curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.3.0/fixtures/synthetic_app.ipa
-curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.3.0/fixtures/patches/example.yaml
+curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.4.0/fixtures/synthetic_app.ipa
+curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.4.0/fixtures/patches/example.yaml
 mkdir -p assets && curl -Lo assets/patched_asset.txt \
-  https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.3.0/fixtures/patches/assets/patched_asset.txt
+  https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.4.0/fixtures/patches/assets/patched_asset.txt
 
 forge patch --ipa synthetic_app.ipa --patches example.yaml \
   --identity "Apple Development" --profile <your .mobileprovision> \
