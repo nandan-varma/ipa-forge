@@ -8,17 +8,16 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from pathlib import Path
 
 from ipa_forge.bundle.models import AppBundle
-from ipa_forge.machO.detect import bundle_executable_paths
+from ipa_forge.machO.detect import bundle_executable_labels, bundle_executable_paths
 
 
 @dataclass
 class ExtractedString:
     value: str
     binary: str  # file name of the executable it was found in
-    bundle_relative: str = ""  # bundle-relative path, e.g. Payload/App.app/Frameworks/Foo.framework/Foo
+    bundle_relative: str = ""  # archive-relative path, e.g. Payload/App.app/Frameworks/Foo.framework/Foo
 
 
 def extract_strings(data: bytes, min_len: int = 4) -> list[str]:
@@ -33,12 +32,7 @@ def strings_in_bundle(bundle: AppBundle, min_len: int = 4) -> list[ExtractedStri
     """Extract strings from every executable in the bundle, main binary
     first, in inventory order thereafter."""
     out: list[ExtractedString] = []
-    relative_by_path: dict[Path, str] = {
-        bundle.root / bundle.main_executable_name: str(Path("Payload") / bundle.root.name / bundle.main_executable_name)
-    }
-    for target in bundle.executables:
-        if target.kind != "main":
-            relative_by_path[target.path] = target.bundle_relative
+    relative_by_path = bundle_executable_labels(bundle)
     for path in bundle_executable_paths(bundle):
         try:
             data = path.read_bytes()

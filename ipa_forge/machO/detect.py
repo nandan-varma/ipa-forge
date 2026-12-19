@@ -7,6 +7,7 @@ import struct
 from pathlib import Path
 
 from ipa_forge.bundle.models import AppBundle, MachOKind
+from ipa_forge.paths import archive_path_for_app_relative
 
 _THIN_MAGICS = {
     0xFEEDFACE,  # MH_MAGIC (32-bit)
@@ -91,3 +92,16 @@ def bundle_executable_paths(bundle: AppBundle, kinds: set[MachOKind] | None = No
         if kinds is None or target.kind in kinds:
             paths.append(target.path)
     return [p for p in paths if p.is_file()]
+
+
+def bundle_executable_labels(bundle: AppBundle) -> dict[Path, str]:
+    """Map each executable path to its archive-relative label (``Payload/...``)."""
+    labels = {
+        bundle.root / bundle.main_executable_name: archive_path_for_app_relative(
+            bundle.root.name, bundle.main_executable_name
+        )
+    }
+    for target in bundle.executables:
+        if target.kind != "main":
+            labels[target.path] = target.bundle_relative
+    return labels

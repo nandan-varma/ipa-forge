@@ -16,12 +16,16 @@
 set -euo pipefail
 
 die() { echo "error: $1" >&2; exit 1; }
-usage() { sed -n '4,6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { echo "usage: scripts/altstore-install.sh <app.ipa> [--device NAME|UDID] [--timeout SECS]" >&2; exit 2; }
 
 ipa="" device="" timeout=600
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --device) device="${2:?}"; shift 2 ;;
+    --device)
+      [[ -n "${2:-}" ]] || die "--device requires a name or UDID"
+      device="$2"
+      shift 2
+      ;;
     --timeout)
       [[ "${2:-}" =~ ^[0-9]+$ ]] || die "--timeout must be a non-negative integer"
       timeout="$2"

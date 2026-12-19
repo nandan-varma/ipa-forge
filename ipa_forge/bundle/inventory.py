@@ -13,6 +13,7 @@ from pathlib import Path
 from ipa_forge.bundle.models import AppBundle, MachOKind, MachOTarget
 from ipa_forge.bundle.plist import read_plist
 from ipa_forge.machO.detect import is_macho_file
+from ipa_forge.paths import archive_path_for_app_relative
 
 _OWNING_BUNDLE_SUFFIX: dict[MachOKind, str] = {"appex": ".appex", "watch_app": ".app"}
 _BUNDLE_SUFFIXES = (".appex", ".app", ".framework")
@@ -123,7 +124,7 @@ def build_inventory(bundle: AppBundle) -> list[MachOTarget]:
         targets.append(
             MachOTarget(
                 path=path,
-                bundle_relative=str(Path("Payload") / app_root.name / rel),
+                bundle_relative=archive_path_for_app_relative(app_root.name, rel.as_posix()),
                 kind=kind,
                 depth=len(rel.parts),
                 bundle_id=target_bundle_id,

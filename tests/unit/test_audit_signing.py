@@ -14,7 +14,7 @@ from ipa_forge.bundle.models import AppBundle
 from ipa_forge.gui import app as gui_app
 from ipa_forge.patch.loader import PatchLoadError, load_patch_definition
 from ipa_forge.patch.resolver import target_matches
-from ipa_forge.patch.schema import PatchDefinition
+from ipa_forge.patch.schema import PatchDefinition, VersionRange
 from ipa_forge.patch.version import compare_versions, parse_version
 from ipa_forge.patches import PatchSet
 from ipa_forge.signing.profile import (
@@ -174,7 +174,7 @@ def test_gui_detect_treats_out_of_range_range_patch_as_mismatch(
     monkeypatch.setattr(
         gui_app,
         "find_patch_sets_for_bundle",
-        lambda _bid: [PatchSet("range", definition, "com.example.testapp", "min: 9.0.0 max: 10.0.0")],
+        lambda _bid: [PatchSet("range", definition, "com.example.testapp", VersionRange(min="9.0.0", max="10.0.0"))],
     )
     client = TestClient(gui_app.app)
     with fake_ipa.open("rb") as fh:

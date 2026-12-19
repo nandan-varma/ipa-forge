@@ -7,6 +7,8 @@ from pathlib import Path
 
 import lief
 
+from ipa_forge.errors import IpaForgeError
+
 # Enum members are hashable at runtime (mypy agrees); Pyright's reportUnhashable
 # does not special-case enum members as dict keys (false positive).
 _ARCH_NAMES: dict[lief.MachO.Header.CPU_TYPE, str] = {
@@ -17,15 +19,15 @@ _ARCH_NAMES: dict[lief.MachO.Header.CPU_TYPE, str] = {
 }
 
 
-class NotMachOError(Exception):
+class NotMachOError(IpaForgeError):
     """Raised when the target file cannot be parsed as Mach-O at all."""
 
 
-class AmbiguousArchError(Exception):
+class AmbiguousArchError(IpaForgeError):
     """Raised when a fat/universal binary is targeted without an explicit `arch:` selector."""
 
 
-class ArchNotFoundError(Exception):
+class ArchNotFoundError(IpaForgeError):
     """Raised when an explicit `arch:` selector does not match any slice in the binary."""
 
 
@@ -48,6 +50,37 @@ def require_slice(fat: lief.MachO.FatBinary, index: int) -> lief.MachO.Binary:
     return binary
 
 
+def select_slice(
+    fat: lief.MachO.FatBinary, arch: str | None = None, *, path_label: str = "binary"
+) -> lief.MachO.Binary:
+    """Select the requested slice from a parsed Mach-O container.
+
+    Thin binaries validate an explicit `arch` selector against their actual
+    slice instead of silently ignoring it. Universal binaries require an
+    explicit selector and reject unknown/duplicate-looking names.
+    """
+    if len(fat) == 0:
+        raise NotMachOError(f"{path_label} is not a valid Mach-O file")
+    if len(fat) == 1:
+        binary = require_slice(fat, 0)
+        actual = arch_name(binary)
+        if arch is not None and actual != arch:
+            raise ArchNotFoundError(f"Architecture '{arch}' not found in {path_label}; available: [{actual}]")
+        return binary
+
+    available = [arch_name(require_slice(fat, i)) for i in range(len(fat))]
+    if arch is None:
+        raise AmbiguousArchError(
+            f"{path_label} is a universal binary with architectures {available}; "
+            "an explicit `arch:` selector is required in the patch definition"
+        )
+    for i in range(len(fat)):
+        binary = require_slice(fat, i)
+        if arch_name(binary) == arch:
+            return binary
+    raise ArchNotFoundError(f"Architecture '{arch}' not found in {path_label}; available: {available}")
+
+
 def load_macho(path: Path, arch: str | None = None) -> lief.MachO.Binary:
     """Return the single Mach-O slice to operate on.
 
@@ -58,25 +91,7 @@ def load_macho(path: Path, arch: str | None = None) -> lief.MachO.Binary:
     fat = lief.MachO.parse(str(path))
     if fat is None or len(fat) == 0:
         raise NotMachOError(f"{path} is not a valid Mach-O file")
-
-    if len(fat) == 1:
-        binary = require_slice(fat, 0)
-        actual = arch_name(binary)
-        if arch is not None and actual != arch:
-            raise ArchNotFoundError(f"Architecture '{arch}' not found in {path}; available: [{actual}]")
-        return binary
-
-    available = [arch_name(require_slice(fat, i)) for i in range(len(fat))]
-    if arch is None:
-        raise AmbiguousArchError(
-            f"{path} is a universal binary with architectures {available}; "
-            "an explicit `arch:` selector is required in the patch definition"
-        )
-    for i in range(len(fat)):
-        binary = require_slice(fat, i)
-        if arch_name(binary) == arch:
-            return binary
-    raise ArchNotFoundError(f"Architecture '{arch}' not found in {path}; available: {available}")
+    return select_slice(fat, arch, path_label=str(path))
 
 
 def available_archs(path: Path) -> list[str]:
@@ -84,6 +99,23 @@ def available_archs(path: Path) -> list[str]:
     if fat is None or len(fat) == 0:
         raise NotMachOError(f"{path} is not a valid Mach-O file")
     return [arch_name(require_slice(fat, i)) for i in range(len(fat))]
+
+
+_FAT_MAGICS = {
+    0xCAFEBABE,
+    0xCAFEBABF,
+    0xBEBAFECA,
+    0xBFBAFECA,
+}
+
+
+def _is_fat_file(path: Path) -> bool:
+    try:
+        with open(path, "rb") as f:
+            header = f.read(4)
+    except OSError:
+        return False
+    return len(header) == 4 and int.from_bytes(header, "big") in _FAT_MAGICS
 
 
 def slice_byte_range(path: Path, arch: str | None = None) -> tuple[int, int]:
@@ -96,12 +128,7 @@ def slice_byte_range(path: Path, arch: str | None = None) -> tuple[int, int]:
     if fat is None or len(fat) == 0:
         raise NotMachOError(f"{path} is not a valid Mach-O file")
 
-    if len(fat) == 1:
-        binary = require_slice(fat, 0)
-        actual = arch_name(binary)
-        if arch is not None and actual != arch:
-            raise ArchNotFoundError(f"Architecture '{arch}' not found in {path}; available: [{actual}]")
+    binary = select_slice(fat, arch, path_label=str(path))
+    if len(fat) == 1 and not _is_fat_file(path):
         return 0, path.stat().st_size
-
-    binary = load_macho(path, arch)
     return binary.fat_offset, binary.fat_offset + binary.original_size

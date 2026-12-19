@@ -9,7 +9,10 @@ description: "How to extend ipa-forge with new patch operation types and signing
 <Step>
 
 **Implement the protocol.** `PatchOperation` (`ipa_forge/patch/base.py`):
-`dry_run(ctx) -> PatchResult` and `apply(ctx) -> PatchResult`. Look at
+`phase: ClassVar[int]`, `dry_run(ctx) -> PatchResult` and
+`apply(ctx) -> PatchResult`. Dry-run results should report
+`files_touched` and `category` ("added"/"modified"/"removed") so planning
+can detect conflicts and populate manifests consistently. Look at
 `patch/resource.py` for the simplest example.
 
 </Step>
@@ -21,17 +24,19 @@ description: "How to extend ipa-forge with new patch operation types and signing
 </Step>
 <Step>
 
-**Wire it up.** In `patch/loader.py::build_operations`.
+**Wire it up.** Register a builder in `patch/registry.py` (mapping the
+pydantic spec to the operation); `patch/loader.py::build_operations` is
+already generic.
 
 </Step>
 <Step>
 
-**Place it in the apply order.** If it mutates a Mach-O file, decide where it
-belongs in `patch/engine.py::_apply_order_rank` — resource-only ops run
-first, binary-offset patches next, Mach-O-load-command edits (which can
-shift binary layout) last. A completely new mutation category should get
-its own rank rather than reusing an existing one if its ordering constraints
-differ.
+**Place it in the apply order.** Set `phase: ClassVar[int]` on the operation
+class — resource/plist ops run at phase 0, binary-offset patches at phase 1,
+and Mach-O-load-command edits (which can shift binary layout) at phase 2.
+Operations within the same phase run in YAML order. The engine plans every
+operation in this order before mutating anything and rejects conflicting
+add/remove/overlapping-path plans.
 
 </Step>
 <Step>
@@ -70,11 +75,12 @@ Extraction, repacking, plist inspection, patch resolution, resource and
 binary operations, and LIEF-backed symbols/security analysis do not invoke
 Apple tools. IPA input requires `unzip`; output archives require `zip`.
 
-Objective-C metadata analysis in `machO/objc.py` invokes `lipo` and `otool`.
-That includes class dumps, class/hook diffs, hook verification/auditing, and
-**any patch definition with a nonempty `hooks:` section**, even in dry-run or
-unsigned mode. Those paths need macOS Xcode Command Line Tools. Signing
-additionally requires `codesign`/`security` and valid credentials.
+Objective-C and IL2CPP metadata analysis in `machO/objc.py` and
+`analysis/il2cpp/` read the arm64 Mach-O slice and metadata directly in
+Python — no `lipo` or `otool` dependency. That includes class dumps,
+class/hook diffs, hook verification/auditing, and definitions with a
+`hooks:` section in dry-run or unsigned mode. Signing requires macOS
+`codesign`/`security` and valid credentials.
 
 See [Installation](/docs/installation#platform-and-tool-requirements) for the
 command-level requirements. Windows is not currently verified in CI.

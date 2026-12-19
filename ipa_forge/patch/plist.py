@@ -4,9 +4,10 @@ single-responsibility pattern as the resource operations."""
 
 from __future__ import annotations
 
+import plistlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from ipa_forge.bundle.plist import read_plist, write_plist
 from ipa_forge.patch.base import PatchContext, PatchResult
@@ -15,6 +16,7 @@ from ipa_forge.patch.paths import BundlePathError, resolve_bundle_path
 
 @dataclass
 class PlistEditOp:
+    phase: ClassVar[int] = 0
     op_id: str
     action: Literal["set", "remove"]
     key: str
@@ -37,7 +39,16 @@ class PlistEditOp:
             return PatchResult(op_id=self.op_id, status="failed", message=f"failed to parse '{target}': {e}")
         if self.action == "remove" and self.key not in plist:
             return PatchResult(op_id=self.op_id, status="failed", message=f"key '{self.key}' not present in {target}")
-        return PatchResult(op_id=self.op_id, status="dry_run_ok")
+        try:
+            candidate = dict(plist)
+            if self.action == "set":
+                candidate[self.key] = self.value
+            else:
+                del candidate[self.key]
+            plistlib.dumps(candidate)
+        except (TypeError, ValueError, OverflowError) as e:
+            return PatchResult(op_id=self.op_id, status="failed", message=f"value is not plist-serializable: {e}")
+        return PatchResult(op_id=self.op_id, status="dry_run_ok", files_touched=[target], category="modified")
 
     def apply(self, ctx: PatchContext) -> PatchResult:
         dry = self.dry_run(ctx)

@@ -5,24 +5,14 @@ makes debugging a failed install possible independent of signing outcome.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ipa_forge.fileio import sha256_of
 from ipa_forge.patch.base import PatchResult
-
-
-def sha256_of(path: Path) -> str:
-    h = hashlib.sha256()
-    try:
-        with open(path, "rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                h.update(chunk)
-    except OSError as e:
-        raise OSError(f"cannot hash '{path}': {e}") from e
-    return h.hexdigest()
+from ipa_forge.paths import app_relative_from_filesystem
 
 
 @dataclass
@@ -61,21 +51,25 @@ class Manifest:
     ) -> Manifest:
         manifest = cls(input_sha256=sha256_of(input_ipa), bundle_id=bundle_id, version=version, build=build)
         for result in results:
-            entry = {"id": result.op_id, "status": result.status, "message": result.message}
-            entry.update(result.details)
+            # Required envelope fields win over operation-specific evidence.
+            entry = {**result.details, "id": result.op_id, "status": result.status, "message": result.message}
             manifest.patches_applied.append(entry)
             touched = [
-                str(p.resolve().relative_to(bundle_root.resolve())) if bundle_root else str(p)
-                for p in result.files_touched
+                app_relative_from_filesystem(p, bundle_root) if bundle_root else str(p) for p in result.files_touched
             ]
-            if result.category == "added":
-                manifest.files_added.extend(touched)
-            elif result.category == "removed":
-                manifest.files_removed.extend(touched)
-            elif result.category == "modified":
-                manifest.files_modified.extend(touched)
+            for target_list, category in (
+                (manifest.files_added, "added"),
+                (manifest.files_removed, "removed"),
+                (manifest.files_modified, "modified"),
+            ):
+                if result.category == category:
+                    for path in touched:
+                        if path not in target_list:
+                            target_list.append(path)
             if result.macho_modified:
-                manifest.macho_modified.extend(touched)
+                for path in touched:
+                    if path not in manifest.macho_modified:
+                        manifest.macho_modified.append(path)
         return manifest
 
     def to_json(self) -> str:

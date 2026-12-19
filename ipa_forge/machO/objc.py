@@ -9,28 +9,21 @@ Parses the ``__objc_classlist``/``__objc_protolist``/``__objc_catlist``/
 ``ipa_forge.analysis`` (class-dump/strings/diff — general reverse
 engineering of an IPA).
 
-Fat binaries are thinned to the arm64 slice first (lipo); section file
-offsets are then correct for direct data reads. Results are cached on disk by
-binary content hash -- see ``machO/cache.py``.
+Fat binaries are sliced to the arm64 image directly; section file offsets
+are then correct for direct data reads. Results are cached on disk by binary
+content hash -- see ``machO/cache.py``.
 """
 
 from __future__ import annotations
 
 import struct
-import subprocess
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ipa_forge.bundle.models import AppBundle
 from ipa_forge.machO import cache
-from ipa_forge.machO.arch import (
-    AmbiguousArchError,
-    ArchNotFoundError,
-    NotMachOError,
-    slice_byte_range,
-)
 from ipa_forge.machO.detect import bundle_executable_paths
+from ipa_forge.machO.image import MachOImage, MachOImageError, arm64_slice_file
 
 
 @dataclass
@@ -93,58 +86,37 @@ class MachOAnalysis:
     raw_data: list[bytes] = field(default_factory=list)
 
 
-def _run(*args: str) -> str:
-    return subprocess.run(args, capture_output=True, text=True, check=True).stdout
-
-
 def _slice_bytes(path: Path) -> bytes:
-    """The bytes a fresh analysis would hold in `raw_data`: the whole file for a
-    thin binary, or just the arm64 slice for a fat one.
-
-    A fat file is a concatenation of complete thin Mach-Os, so the slice range
-    is byte-identical to what `lipo -thin arm64` writes. Reading the range
-    directly keeps a cache hit's `raw_data` identical to a cache miss's --
-    otherwise `contains_string` would search other architectures' string
-    tables on a hit but not on a miss.
-    """
+    """The bytes a fresh analysis holds in `raw_data`: the arm64 slice."""
     try:
-        start, end = slice_byte_range(path, "arm64")
-    except (NotMachOError, AmbiguousArchError, ArchNotFoundError):
+        return arm64_slice_file(path)
+    except (OSError, MachOImageError):
         return path.read_bytes()
-    with open(path, "rb") as f:
-        f.seek(start)
-        return f.read(end - start)
 
 
 def analyze_macho(path: Path, *, use_cache: bool = True) -> MachOAnalysis:
-    """Analyze a Mach-O executable (thin or fat; fat gets thinned to arm64).
+    """Analyze a thin or fat arm64 Mach-O executable.
 
     Results are cached on disk by binary content hash (see `machO/cache.py`);
     `use_cache=False` forces a fresh parse. The cache holds everything except
     `raw_data`, which is re-read here because doing so is far cheaper than
     storing it.
     """
+    digest = cache.digest_file(path) if use_cache else None
     if use_cache:
-        cached = cache.load(path)
+        cached = cache.load(path, digest=digest)
         if cached is not None:
             cached.raw_data = [_slice_bytes(path)]
             cached.main_executable = path
             return cached
 
-    with tempfile.TemporaryDirectory(prefix="ipa_forge_hooks_") as tmp:
-        info = _run("lipo", "-info", str(path))
-        bin_path = path
-        if "are:" in info:
-            arches = info.split("are:", 1)[1].split()
-            if "arm64" in arches:
-                bin_path = Path(tmp) / f"{path.name}.arm64"
-                _run("lipo", "-thin", "arm64", str(path), "-output", str(bin_path))
-            elif "arm64e" in arches:
-                raise ValueError(f"{path} has only an arm64e slice, which the Objective-C parser does not support")
-        analysis = _analyze_thin(bin_path, original=path)
+    try:
+        analysis = _analyze_thin(path, original=path)
+    except MachOImageError as e:
+        raise ValueError(str(e)) from e
 
     if use_cache:
-        cache.store(path, analysis)
+        cache.store(path, analysis, digest=digest)
     return analysis
 
 
@@ -165,7 +137,7 @@ def analyze_bundle(bundle: AppBundle, *, use_cache: bool = True) -> MachOAnalysi
     for binary_path in paths:
         try:
             analysis = analyze_macho(binary_path, use_cache=use_cache)
-        except (ValueError, OSError, subprocess.CalledProcessError):
+        except (ValueError, OSError):
             continue  # not a Mach-O or unreadable; skip
         if merged is None:
             merged = analysis
@@ -183,46 +155,15 @@ def analyze_bundle(bundle: AppBundle, *, use_cache: bool = True) -> MachOAnalysi
 
 
 def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
-    otool = _run("otool", "-l", str(bin_path))
-
-    sections: dict[tuple[str, str], tuple[int, int, int]] = {}
-    cur: str | None = None
-    cur_seg = ""
-    addr = size = off = 0
-    seg_bases: list[int] = []
-    for line in otool.splitlines():
-        s = line.strip()
-        if s.startswith("vmaddr 0x") and "segment" not in s:
-            seg_bases.append(int(s.split()[1], 16))
-        if s.startswith("segname "):
-            cur_seg = s.split()[1]
-        elif s.startswith("sectname "):
-            cur = s.split()[1]
-        elif s.startswith("addr 0x") and cur:
-            addr = int(s.split()[1], 16)
-        elif s.startswith("size 0x") and cur:
-            size = int(s.split()[1], 16)
-        elif s.startswith("offset ") and cur:
-            off = int(s.split()[1], 10)
-            sections[(cur_seg, cur)] = (addr, size, off)
-            cur = None
-    if not seg_bases:
-        raise ValueError("no __TEXT segment found (not a Mach-O?)")
-    ib = min((b for b in seg_bases if b), default=0)
+    image = MachOImage(bin_path.read_bytes())
+    data = image.data
+    ib = image.base
 
     def section(name: str) -> tuple[int, int, int] | None:
-        for (_seg, sect), value in sections.items():
-            if sect == name:
-                return value
-        return None
+        found = image.section(name)
+        return (found.addr, found.size, found.offset) if found is not None else None
 
-    data = bin_path.read_bytes()
-
-    def vm2off(a: int) -> int | None:
-        for _n, (va, sz, fo) in sections.items():
-            if va <= a < va + sz:
-                return fo + (a - va)
-        return None
+    vm2off = image.offset_of
 
     def rd64(a: int) -> int | None:
         o = vm2off(a)
@@ -280,9 +221,6 @@ def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
     ro_by_name: dict[str, int] = {}
     meta_by_name: dict[str, int] = {}
 
-    def class_ptr(raw: int) -> int | None:
-        return resolve_ptr(raw)
-
     def class_data(cls_p: int) -> int | None:
         """class_t.data -> class_ro_t. The low bits are runtime flags --
         Swift classes set FAST_IS_SWIFT_LEGACY/STABLE (bits 0-1) -- so mask
@@ -292,12 +230,13 @@ def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
         dp = resolve_ptr(rd64(cls_p + 32))
         return dp & ~0x7 if dp else dp
 
+    class_records: list[tuple[str, int, int]] = []
     classlist_section = section("__objc_classlist")
     if classlist_section is not None:
         _a, sz, o = classlist_section
         for i in range(sz // 8):
             raw = struct.unpack_from("<Q", data, o + i * 8)[0]
-            p = class_ptr(raw)
+            p = resolve_ptr(raw)
             if p is None:
                 continue
             dp = class_data(p)
@@ -309,49 +248,32 @@ def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
             name = cstr(np)
             if not name:
                 continue
-            ro_by_name[name] = dp
-            ip_ = resolve_ptr(rd64(p))  # isa -> metaclass
-            if ip_:
-                meta_by_name[name] = ip_
+            if name not in ro_by_name:
+                ro_by_name[name] = dp
+                class_records.append((name, dp, p))
+                ip_ = resolve_ptr(rd64(p))  # isa -> metaclass
+                if ip_:
+                    meta_by_name[name] = ip_
 
     classes: dict[str, MachOClass] = {n: MachOClass(name=n) for n in ro_by_name}
-
-    classlist_section = section("__objc_classlist")
-    if classlist_section is not None:
-        _a, sz, o = classlist_section
-        for i in range(sz // 8):
-            raw = struct.unpack_from("<Q", data, o + i * 8)[0]
-            p = class_ptr(raw)
-            if p is None:
-                continue
-            dp = class_data(p)
-            if not dp:
-                continue
-            np = resolve_ptr(rd64(dp + 24))
-            if not np:
-                continue
-            name = cstr(np)
-            if not name or name not in classes:
-                continue
-            sp = resolve_ptr(rd64(p + 8))
-            super_name: str | None = None
-            if sp:
-                sdp = class_data(sp)
-                if sdp:
-                    snp = resolve_ptr(rd64(sdp + 24))
-                    if snp:
-                        super_name = cstr(snp)
-                if super_name is None:
-                    # Superclass pointer exists but the name could not be
-                    # resolved (external bind, chained-fixup variant we do not
-                    # decode) — the class still inherits from SOMETHING, so
-                    # mark it external rather than pretending it is a root.
-                    super_name = "«external»"
-            else:
-                # a NULL/absent superclass pointer means it binds to an external
-                # superclass (defined in another image)
+    for name, _dp, p in class_records:
+        sp = resolve_ptr(rd64(p + 8))
+        super_name: str | None = None
+        if sp:
+            sdp = class_data(sp)
+            if sdp:
+                snp = resolve_ptr(rd64(sdp + 24))
+                if snp:
+                    super_name = cstr(snp)
+            if super_name is None:
+                # Superclass pointer exists but its name could not be resolved
+                # (external bind or unsupported chained-fixup form) -- the class
+                # still inherits from something external.
                 super_name = "«external»"
-            classes[name].super_name = super_name
+        else:
+            # A NULL/absent superclass pointer binds an external superclass.
+            super_name = "«external»"
+        classes[name].super_name = super_name
 
     # ---- pass 2: method lists ----
     # Returns {selector: type_encoding} rather than a bare set of selectors --

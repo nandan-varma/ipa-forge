@@ -48,6 +48,23 @@ def _allowed_list(app_value: list[Any], profile_value: Any, bundle_id: str | Non
     return kept or [_concretize(p, bundle_id) for p in patterns]
 
 
+def _value_is_authorized(app_value: Any, profile_value: Any) -> bool:
+    """Whether one scalar/dict entitlement value is authorized by the profile."""
+    if isinstance(app_value, bool) or isinstance(profile_value, bool):
+        if not (isinstance(app_value, bool) and isinstance(profile_value, bool)):
+            return False
+        return app_value is False or profile_value is True
+    if isinstance(app_value, str):
+        if not isinstance(profile_value, str):
+            return False
+        return profile_value == "*" or fnmatchcase(app_value, profile_value)
+    if isinstance(app_value, dict):
+        return isinstance(profile_value, dict) and all(
+            key in profile_value and _value_is_authorized(val, profile_value[key]) for key, val in app_value.items()
+        )
+    return app_value == profile_value
+
+
 def reconcile_entitlements(
     app_entitlements: dict[str, Any], profile_entitlements: dict[str, Any], bundle_id: str | None = None
 ) -> dict[str, Any]:
@@ -55,9 +72,11 @@ def reconcile_entitlements(
     for key, value in app_entitlements.items():
         if key not in profile_entitlements:
             continue
-        reconciled[key] = (
-            _allowed_list(value, profile_entitlements[key], bundle_id) if isinstance(value, list) else value
-        )
+        profile_value = profile_entitlements[key]
+        if isinstance(value, list):
+            reconciled[key] = _allowed_list(value, profile_value, bundle_id)
+        elif _value_is_authorized(value, profile_value):
+            reconciled[key] = value
 
     for key in _PROFILE_AUTHORITATIVE_KEYS:
         if key in profile_entitlements:

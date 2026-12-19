@@ -29,6 +29,7 @@ from ipa_forge.analysis.type_encoding import decode_method_signature
 from ipa_forge.bundle.ipa import load_bundle
 from ipa_forge.cli.common import extract_or_use as _extract_or_use
 from ipa_forge.cli.common import resolve_app_path
+from ipa_forge.fileio import atomic_write_text
 from ipa_forge.hooks.scan import scan_hook_sources
 from ipa_forge.hooks.verify import HookDecl, verify_hooks
 from ipa_forge.machO.objc import analyze_bundle
@@ -316,7 +317,6 @@ def hooks_find(
                 typer.secho(f"{selector} not found anywhere in the binary", fg=typer.colors.RED)
 
         # similar selectors, to catch renames
-        similar = sorted(s for s in analysis.selectors if selector in s and s != selector)[:10]
         if similar:
             typer.echo("\nselectors containing the lookup text:")
             for s in similar:
@@ -349,19 +349,7 @@ def _replace_hooks_block(text: str, block: str) -> str:
 
 
 def _write_definition_atomic(path: Path, text: str) -> None:
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
-        ) as f:
-            f.write(text)
-            tmp_path = Path(f.name)
-        load_patch_definition(tmp_path)
-        tmp_path.replace(path)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
+    atomic_write_text(path, text, validate=load_patch_definition)
 
 
 @app.command("manifest")

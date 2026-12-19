@@ -25,10 +25,10 @@ class Check:
 
 
 def doctor(
-    objc: bool = typer.Option(False, "--objc", help="Also check tools for Objective-C analysis and hooks"),
+    objc: bool = typer.Option(False, "--objc", help="Accepted for compatibility; Objective-C analysis is pure Python"),
     signing: bool = typer.Option(False, "--signing", help="Also check signing tools (does not validate credentials)"),
     gui: bool = typer.Option(False, "--gui", help="Also check the configured patch-set root"),
-    definition: Path | None = typer.Option(None, "--definition", help="Lint a definition and check its hook tools"),
+    definition: Path | None = typer.Option(None, "--definition", help="Lint and load a patch definition"),
     json_output: bool = typer.Option(False, "--json", help="Emit structured prerequisite checks"),
 ) -> None:
     """Check archive tools and optional workflow prerequisites without changing anything.
@@ -40,30 +40,27 @@ def doctor(
     if definition is not None:
         try:
             lint_definition(definition)
-            loaded = load_patch_definition(definition)
-            objc = objc or bool(loaded.hooks)
+            load_patch_definition(definition)
             checks.append(Check("definition", True, str(definition)))
         except PatchLoadError as e:
             checks.append(Check("definition", False, str(e), "Fix the definition, then run forge lint again."))
     tools = ["unzip", "zip"]
-    if objc:
-        tools += ["lipo", "otool"]
     if signing:
         tools += ["codesign", "security"]
-    if objc or signing:
+    if signing:
         checks.append(
             Check(
                 "macos",
                 platform.system() == "Darwin",
                 platform.system(),
-                "Use macOS with Xcode Command Line Tools for Objective-C analysis or signing.",
+                "Use macOS with Xcode Command Line Tools for signing.",
             )
         )
     for tool in tools:
         location = shutil.which(tool)
         remedy = (
             "Install Xcode Command Line Tools on macOS: xcode-select --install"
-            if tool in {"lipo", "otool", "codesign", "security"}
+            if tool in {"codesign", "security"}
             else f"Install the {tool} command using your OS package manager."
         )
         checks.append(Check(tool, location is not None, location or "not found on PATH", "" if location else remedy))

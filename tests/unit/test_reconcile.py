@@ -64,3 +64,51 @@ def test_authorized_keychain_group_is_kept():
     profile = {"application-identifier": "TEAM.*", "keychain-access-groups": ["TEAM.*"]}
     reconciled = reconcile_entitlements(app, profile, "com.example.app")
     assert reconciled["keychain-access-groups"] == ["TEAM.com.example.shared"]
+
+
+def test_scalar_values_must_be_authorized_by_the_profile():
+    app = {
+        "aps-environment": "production",
+        "com.apple.developer.associated-domains": "applinks:example.com",
+        "get-task-allow": True,
+    }
+    profile = {
+        "aps-environment": "development",
+        "com.apple.developer.associated-domains": ["applinks:*.example.com"],
+        "get-task-allow": False,
+    }
+    reconciled = reconcile_entitlements(app, profile)
+    assert reconciled == {}
+
+
+def test_scalar_string_wildcards_and_bools_are_handled():
+    app = {
+        "aps-environment": "production",
+        "com.apple.developer.associated-domains": "applinks:sub.example.com",
+        "get-task-allow": False,
+    }
+    profile = {
+        "aps-environment": "*",
+        "com.apple.developer.associated-domains": "applinks:*.example.com",
+        "get-task-allow": True,
+    }
+    reconciled = reconcile_entitlements(app, profile)
+    assert reconciled == app
+
+
+def test_dict_entitlements_require_every_app_key_to_be_authorized():
+    app = {
+        "com.apple.developer.networking.wifi-info": {"nested": {"ok": True, "bad": True}},
+    }
+    profile_same = {"com.apple.developer.networking.wifi-info": {"nested": {"ok": True, "bad": True}}}
+    assert reconcile_entitlements(app, profile_same) == app
+    profile_partial = {"com.apple.developer.networking.wifi-info": {"nested": {"ok": True}}}
+    assert reconcile_entitlements(app, profile_partial) == {}
+    profile_wrong_type = {"com.apple.developer.networking.wifi-info": True}
+    assert reconcile_entitlements(app, profile_wrong_type) == {}
+
+
+def test_bool_and_int_are_not_conflated():
+    assert reconcile_entitlements({"flag": True}, {"flag": 1}) == {}
+    assert reconcile_entitlements({"flag": 1}, {"flag": True}) == {}
+    assert reconcile_entitlements({"count": 2}, {"count": 2}) == {"count": 2}

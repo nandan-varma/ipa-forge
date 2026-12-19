@@ -315,7 +315,11 @@ rewrites can shift byte offsets that binary patches depend on.
 </Step>
 </Steps>
 
-Order within a group follows the order in the YAML file.
+Order within a group follows the order in the YAML file. The same order
+is used for the dry-run gate, actual apply, and the manifest's
+`patches_applied` list. Conflicting plans (removing a path also
+added/modified by another operation, or overlapping add/modify/remove paths)
+are rejected before anything mutates.
 
 ## The `hooks` block — verify runtime hooks against the binary
 
@@ -444,7 +448,9 @@ JSON for dry-runs and real runs, `--verbose` prints it, and the GUI shows it
 in the result card). File inventories use app-relative paths. Binary entries
 include `file`, hex `offsets`, `before`, `after`, and optional `note`/`symbol`.
 For several wildcard matches, `before_by_offset` records each actual window.
-Dry-run entries carry byte evidence but do not declare applied file changes.
+Dry-run entries carry byte evidence and the planned
+`files_added`/`files_modified`/`files_removed` lists, but no
+`output_sha256` because nothing was produced.
 An applied manifest looks like:
 
 ```json

@@ -1,32 +1,23 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Content-addressed disk cache for `MachOAnalysis`.
+"""Shared content-addressed disk cache helpers.
 
-Parsing the Objective-C class table of a real app binary costs seconds
-(measured: 7.6s for a 228MB main executable), and a porting session runs
-dozens of queries against the *same* unchanged binary -- `forge hooks
-find`/`verify`, `forge analysis classdump`, and every `--dry-run`.
-Each one re-did the identical parse.
-
-Entries are keyed by the SHA-256 of the binary file, so a cache hit survives
-re-extracting the same IPA into a different temporary directory, and a
-changed binary can never hit a stale entry. The key also carries a format
-version: when the dataclasses in `objc.py` change shape, old entries become
-unreadable rather than wrong.
-
-`raw_data` (the binary's full bytes) is deliberately *not* stored -- it is
-the bulk of the object and re-reading it from disk costs ~0.07s, while
-turning it into something smaller (a set of cstrings) costs 7s, i.e. as much
-as the parse being avoided. The caller restores it on a hit.
+Parsing the Objective-C class table or IL2CPP metadata of a real app binary
+costs seconds; repeated commands against the same unchanged binary reuse a
+cached analysis keyed by content hash. All namespaces share location,
+atomic-write, eviction, and corruption-handling behavior.
 """
 
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import os
 import pickle
+import tempfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from ipa_forge.fileio import sha256_of
 
 if TYPE_CHECKING:
     from ipa_forge.machO.objc import MachOAnalysis
@@ -39,22 +30,31 @@ _MAX_ENTRIES = 16
 the least recently used, so iterating over many app versions cannot grow the
 cache without bound."""
 
+_SAFE_BUILTINS = {"set", "frozenset", "slice", "dict", "list", "tuple", "str", "bytes", "int", "float", "bool"}
+
+
+class _RestrictedUnpickler(pickle.Unpickler):
+    """Only allow this package's own dataclasses and plain built-in containers.
+
+    Cache entries are local files but may live under an overridable cache
+    directory; refusing arbitrary import paths prevents cache poisoning from
+    becoming code execution.
+    """
+
+    def find_class(self, module: str, name: str) -> Any:
+        if module.startswith("ipa_forge.") or (module == "builtins" and name in _SAFE_BUILTINS):
+            return super().find_class(module, name)
+        raise pickle.UnpicklingError(f"cache entry references disallowed global {module}.{name}")
+
 
 def disabled() -> bool:
-    """True when ``FORGE_NO_CACHE`` is set to anything non-empty.
-
-    An environment variable rather than a `--no-cache` flag on all eight
-    analysis-backed commands: the cache is keyed by content hash, so a stale
-    hit is not a failure mode a user has to defend against day to day. The
-    escape hatch exists for working on the parser itself and for read-only
-    filesystems -- `forge cache --clear` covers "I want the disk back".
-    """
+    """True when ``FORGE_NO_CACHE`` is set to anything non-empty."""
     return bool(os.environ.get("FORGE_NO_CACHE"))
 
 
 def cache_dir() -> Path:
     """Cache location: ``$FORGE_CACHE_DIR``, else ``$XDG_CACHE_HOME/ipa-forge``,
-    else ``~/.cache/ipa-forge``. Tests point FORGE_CACHE_DIR at a tmpdir."""
+    else ``~/.cache/ipa-forge``."""
     override = os.environ.get("FORGE_CACHE_DIR")
     if override:
         return Path(override)
@@ -63,86 +63,126 @@ def cache_dir() -> Path:
     return base / "ipa-forge"
 
 
-def _sha256_of(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 22), b""):
-            h.update(chunk)
-    return h.hexdigest()
+def digest_file(path: Path) -> str:
+    return sha256_of(path)
 
 
-def _entry_path(path: Path) -> Path:
-    return cache_dir() / "objc" / f"v{_FORMAT_VERSION}-{_sha256_of(path)}.pickle"
+def entry_path(namespace: str, version: int, digest: str) -> Path:
+    return cache_dir() / namespace / f"v{version}-{digest}.pickle"
 
 
-def _evict_over_cap(directory: Path) -> None:
-    entries = sorted(directory.glob("*.pickle"), key=lambda p: p.stat().st_mtime)
-    for stale in entries[:-_MAX_ENTRIES]:
-        stale.unlink(missing_ok=True)
+def namespace_dir(namespace: str) -> Path:
+    return cache_dir() / namespace
 
 
-def _is_analysis(value: object) -> bool:
-    return all(hasattr(value, attr) for attr in ("classes", "classnames", "selectors", "methnames", "raw_data"))
+def list_entries(namespace: str) -> list[Path]:
+    directory = namespace_dir(namespace)
+    return sorted(directory.glob("*.pickle")) if directory.is_dir() else []
 
 
-def load(path: Path) -> MachOAnalysis | None:
-    """Return the cached analysis for `path`, or None on a miss.
-
-    Any failure -- unreadable entry, a pickle written by an incompatible
-    version, a truncated file from an interrupted write -- is a miss, never an
-    error: a broken cache must not break the command.
-    """
+def load_entry(entry: Path, validator: Callable[[object], bool]) -> Any | None:
+    """Return the cached object, or None for any unreadable/corrupt/mismatched entry."""
     if disabled():
         return None
     try:
-        entry = _entry_path(path)
         with open(entry, "rb") as f:
-            analysis = pickle.load(f)
+            value = _RestrictedUnpickler(f).load()
     except Exception:  # noqa: BLE001 -- a broken/incompatible cache must never break a command
         return None
-    if not _is_analysis(analysis):
+    if not validator(value):
         return None
-    # Mark the entry as recently used, for the eviction order.
     with contextlib.suppress(OSError):
         entry.touch()
-    return analysis
+    return value
 
 
-def store(path: Path, analysis: MachOAnalysis) -> None:
-    """Cache `analysis` for `path`. Best-effort: a full disk or a read-only
-    cache directory must not fail the command that produced the analysis."""
+def _ensure_private_dir(directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with contextlib.suppress(OSError):
+        directory.chmod(0o700)
+
+
+def store_entry(entry: Path, value: object, *, max_entries: int) -> None:
+    """Atomically publish a cache entry, best-effort (never fail the command)."""
     if disabled():
         return
-    raw_data, main_executable = analysis.raw_data, analysis.main_executable
     tmp: Path | None = None
     try:
-        entry = _entry_path(path)
-        entry.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        # raw_data is restored by the caller from disk; main_executable is a
-        # path into a temporary extraction directory that will not exist next
-        # run, so neither belongs in a shared entry.
-        analysis.raw_data = []
-        analysis.main_executable = None
-        tmp = entry.with_suffix(".pickle.tmp")
-        with open(tmp, "wb") as f:
-            pickle.dump(analysis, f, protocol=pickle.HIGHEST_PROTOCOL)
-        # Atomic publish: a reader never sees a half-written entry.
-        tmp.replace(entry)
+        _ensure_private_dir(entry.parent)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{entry.stem}.", suffix=".tmp", dir=entry.parent)
+        tmp = Path(tmp_name)
+        with os.fdopen(fd, "wb") as f:
+            pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, entry)
         tmp = None
-        _evict_over_cap(entry.parent)
+        entries = sorted(entry.parent.glob("*.pickle"), key=lambda p: p.stat().st_mtime)
+        for stale in entries[:-max_entries]:
+            stale.unlink(missing_ok=True)
     except (OSError, pickle.PicklingError, TypeError, AttributeError):
         pass
     finally:
         if tmp is not None:
             with contextlib.suppress(OSError):
                 tmp.unlink(missing_ok=True)
+
+
+def clear_namespace(namespace: str) -> int:
+    removed = 0
+    for entry in list_entries(namespace):
+        entry.unlink(missing_ok=True)
+        removed += 1
+    return removed
+
+
+def namespace_stats(namespace: str) -> tuple[int, int]:
+    """Return (entry count, total bytes) for a cache namespace."""
+    entries = list_entries(namespace)
+    try:
+        total = sum(e.stat().st_size for e in entries)
+    except OSError:
+        total = 0
+    return len(entries), total
+
+
+def _entry_for(path: Path, digest: str | None) -> Path:
+    return entry_path("objc", _FORMAT_VERSION, digest or digest_file(path))
+
+
+def _is_analysis(value: object) -> bool:
+    return all(hasattr(value, attr) for attr in ("classes", "classnames", "selectors", "methnames", "raw_data"))
+
+
+def load(path: Path, *, digest: str | None = None) -> MachOAnalysis | None:
+    """Return the cached ObjC analysis for `path`, or None on a miss."""
+    if disabled():
+        return None
+    try:
+        entry = _entry_for(path, digest)
+    except OSError:
+        return None
+    return load_entry(entry, _is_analysis)
+
+
+def store(path: Path, analysis: MachOAnalysis, *, digest: str | None = None) -> None:
+    """Cache `analysis` for `path`. Best-effort: failures never escape."""
+    if disabled():
+        return
+    raw_data, main_executable = analysis.raw_data, analysis.main_executable
+    try:
+        entry = _entry_for(path, digest)
+        # raw_data and the temporary main_executable path are restored by the
+        # caller; neither belongs in a content-addressed shared entry.
+        analysis.raw_data = []
+        analysis.main_executable = None
+        try:
+            store_entry(entry, analysis, max_entries=_MAX_ENTRIES)
+        finally:
+            analysis.raw_data, analysis.main_executable = raw_data, main_executable
+    except OSError:
         analysis.raw_data, analysis.main_executable = raw_data, main_executable
 
 
 def clear() -> int:
-    """Delete every cached entry, returning how many were removed."""
-    removed = 0
-    for entry in cache_dir().glob("objc/*.pickle"):
-        entry.unlink(missing_ok=True)
-        removed += 1
-    return removed
+    """Delete every cached ObjC entry, returning how many were removed."""
+    return clear_namespace("objc")

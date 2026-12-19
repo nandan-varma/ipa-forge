@@ -5,17 +5,26 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import ClassVar
 
+from ipa_forge.errors import IpaForgeError
+from ipa_forge.fileio import atomic_write_bytes
 from ipa_forge.machO.arch import (
     AmbiguousArchError,
     ArchNotFoundError,
     NotMachOError,
     slice_byte_range,
 )
-from ipa_forge.patch.base import ExecutableTargetError, PatchContext, PatchResult
+from ipa_forge.patch.base import (
+    ExecutableTargetError,
+    PatchContext,
+    PatchResult,
+    resolve_executable_target,
+)
+from ipa_forge.paths import app_relative_from_filesystem
 
 
-class PatternError(Exception):
+class PatternError(IpaForgeError):
     pass
 
 
@@ -87,6 +96,7 @@ def find_matches(haystack: bytes, pattern: bytes, mask: bytes, start: int = 0, e
 
 @dataclass
 class BinaryReplaceOp:
+    phase: ClassVar[int] = 1
     op_id: str
     executable: str
     pattern: str
@@ -99,18 +109,6 @@ class BinaryReplaceOp:
     symbol: str | None = None
     """The function this window lives in, when known (e.g. a demangled name from
     a disassembler). Recorded in the manifest; never used for matching."""
-
-    def _resolve_target(self, ctx: PatchContext) -> Path:
-        matches = [target for target in ctx.bundle.executables if Path(target.bundle_relative).name == self.executable]
-        if not matches:
-            raise ExecutableTargetError(f"executable '{self.executable}' not found in bundle inventory")
-        if len(matches) > 1:
-            paths = ", ".join(target.bundle_relative for target in matches)
-            raise ExecutableTargetError(
-                f"executable '{self.executable}' is ambiguous in bundle inventory ({paths}); "
-                "rename the duplicate executable or choose a unique one"
-            )
-        return matches[0].path
 
     def validate_patterns(self) -> bytes:
         """Parse `pattern`/`replacement` and check they agree, returning the
@@ -135,7 +133,7 @@ class BinaryReplaceOp:
 
     def _plan(self, ctx: PatchContext) -> tuple[Path, bytes, bytes, list[int]]:
         replacement = self.validate_patterns()
-        target_path = self._resolve_target(ctx)
+        target_path = resolve_executable_target(ctx, self.executable).path
         start, end = slice_byte_range(target_path, self.arch)
         data = target_path.read_bytes()
         pattern, mask = parse_hex_pattern(self.pattern)
@@ -184,8 +182,15 @@ class BinaryReplaceOp:
         if error:
             return PatchResult(op_id=self.op_id, status="failed", message=error)
         details = self._details(offsets, data, replacement)
-        details["file"] = str(target_path.resolve().relative_to(ctx.bundle.root.resolve()))
-        return PatchResult(op_id=self.op_id, status="dry_run_ok", details=details)
+        details["file"] = app_relative_from_filesystem(target_path, ctx.bundle.root)
+        return PatchResult(
+            op_id=self.op_id,
+            status="dry_run_ok",
+            files_touched=[target_path],
+            macho_modified=True,
+            category="modified",
+            details=details,
+        )
 
     def apply(self, ctx: PatchContext) -> PatchResult:
         try:
@@ -206,12 +211,12 @@ class BinaryReplaceOp:
             return PatchResult(op_id=self.op_id, status="failed", message=error)
 
         details = self._details(offsets, data, replacement)
-        details["file"] = str(target_path.resolve().relative_to(ctx.bundle.root.resolve()))
+        details["file"] = app_relative_from_filesystem(target_path, ctx.bundle.root)
         buf = bytearray(data)
         for offset in offsets:
             buf[offset : offset + len(replacement)] = replacement
         try:
-            target_path.write_bytes(bytes(buf))
+            atomic_write_bytes(target_path, bytes(buf))
         except OSError as e:
             return PatchResult(op_id=self.op_id, status="failed", message=f"failed to write '{target_path}': {e}")
 

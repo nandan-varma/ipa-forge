@@ -11,6 +11,8 @@ from pathlib import Path
 import typer
 
 from ipa_forge.cli.output import emit_json, fail
+from ipa_forge.errors import IpaForgeError
+from ipa_forge.fileio import atomic_write_text
 from ipa_forge.patch.lint import lint_definition
 from ipa_forge.patch.loader import PatchLoadError
 from ipa_forge.pipeline import PipelineError, run_pipeline
@@ -40,10 +42,10 @@ def demo(
             lint_definition(definition)
             run_pipeline(ipa, definition, "", [], output, dry_run=True)
             result = run_pipeline(ipa, definition, "", [], output, no_sign=True)
-            manifest.write_text(result.manifest.to_json())
+            atomic_write_text(manifest, result.manifest.to_json())
             verify_output(ipa, output, manifest)
             count = len(result.manifest.patches_applied)
-    except (OSError, ValueError, PatchLoadError, PipelineError, subprocess.CalledProcessError) as e:
+    except (IpaForgeError, OSError, ValueError, PatchLoadError, PipelineError, subprocess.CalledProcessError) as e:
         message = " ".join(str(e).splitlines())
         if isinstance(e, FileNotFoundError) and e.filename in {"zip", "unzip"}:
             message += "; run forge doctor to check archive tools"

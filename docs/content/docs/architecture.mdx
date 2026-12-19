@@ -49,7 +49,11 @@ ipa_forge/
               scanning, built on machO/objc.py's analysis
   analysis/   General-purpose IPA reverse engineering, also built on
               machO/objc.py: class-dump rendering, type-encoding decode,
-              strings, symbols, security posture, version diffing
+              strings, symbols, security posture, version diffing, and the
+              il2cpp/ package (metadata, image, xrefs, cache)
+  fileio.py   Shared atomic writes + streaming SHA-256
+  errors.py   Base IpaForgeError taxonomy for expected failures
+  paths.py    Canonical bundle/app/archive path vocabulary
   pipeline.py End-to-end stage orchestration (the 17 stages below)
   manifest.py Structured pre-signing manifest for debugging failed installs
   verify_output.py Payload inventory comparison and exact binary-edit replay
@@ -83,9 +87,9 @@ neither imports the other.
  2. inventory bundle, bottom-up                (bundle/inventory.py)
  3. parse Info.plist                           (bundle/ipa.py: load_bundle)
  4. resolve applicable patch definitions        (patch/resolver.py)
- 5. dry-run gate -- ALL ops must pass first     (patch/engine.py: dry_run_all)
+ 5. plan + dry-run gate -- ALL ops must pass    (patch/engine.py: plan_all)
  6. apply resource patches       ┐
- 7. apply binary patches         ├─ fixed order (patch/engine.py: apply_all)
+ 7. apply binary patches         ├─ planned order (patch/engine.py: apply_plan)
  8. apply dylib injection        ┘   (injection last: LIEF rewrites can shift
                                        byte offsets binary patches depend on)
  9. re-validate bundle consistency              (validators/bundle_validator.py)
@@ -233,10 +237,10 @@ pair, so this is left unimplemented rather than guessed at. See
 
 Extraction, repacking, plist inspection, resource/binary patching, and
 LIEF-backed symbols/security analysis can run on Linux with the required
-archive tools. Objective-C analysis (`machO/objc.py`) invokes `lipo` and
-`otool`, including hook verification during dry-run and unsigned patching.
-Signing invokes `codesign`/`security`. Those Apple-tool paths require macOS.
-See the [command-level requirements](/docs/installation#platform-and-tool-requirements).
+archive tools. Objective-C and IL2CPP analysis read the arm64 Mach-O
+slice directly in Python; hook verification during dry-run and unsigned
+patching therefore works on Linux too. Signing invokes `codesign`/`security`
+and requires macOS. See the [command-level requirements](/docs/installation#platform-and-tool-requirements).
 
 ## Related
 

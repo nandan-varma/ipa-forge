@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Any
 from zipfile import BadZipFile
 
 import typer
@@ -20,15 +20,15 @@ from ipa_forge.cli.common import validated_extract
 from ipa_forge.cli.demo import demo
 from ipa_forge.cli.doctor import doctor
 from ipa_forge.cli.output import emit_json, fail
+from ipa_forge.errors import IpaForgeError
+from ipa_forge.fileio import atomic_write_text
 from ipa_forge.hooks.verify import BLOCKING_STATUSES, OK_STATUSES
 from ipa_forge.machO import cache as objc_cache
 from ipa_forge.patch.lint import lint_definition
 from ipa_forge.patch.loader import PatchLoadError
 from ipa_forge.patch.schema import PatchDefinition
 from ipa_forge.pipeline import PipelineError, run_pipeline
-from ipa_forge.validators.archive_validator import ArchiveValidationError
 from ipa_forge.validators.bundle_validator import BundleValidationError, validate_bundle
-from ipa_forge.validators.ipa_validator import IpaValidationError
 from ipa_forge.verify_output import verify_output
 
 app = typer.Typer()
@@ -77,7 +77,7 @@ def inspect(
         try:
             bundle = load_bundle(app_path)
             validate_bundle(bundle)
-        except (ValueError, OSError, KeyError, BundleValidationError) as e:
+        except (IpaForgeError, ValueError, OSError, KeyError, BundleValidationError) as e:
             fail(str(e), json_output=json_output, code="invalid_ipa")
         if json_output:
             emit_json(
@@ -106,7 +106,7 @@ def validate(
         app_path = _validated_extract(ipa, Path(tmp), json_output=json_output)
         try:
             validate_bundle(load_bundle(app_path))
-        except (ValueError, OSError, KeyError, BundleValidationError) as e:
+        except (IpaForgeError, ValueError, OSError, KeyError, BundleValidationError) as e:
             fail(str(e), json_output=json_output, code="invalid_ipa")
     if json_output:
         emit_json()
@@ -196,29 +196,12 @@ def patch(
             bundle_id_suffix=bundle_id_suffix,
             debuggable=debuggable,
         )
-    except (
-        PipelineError,
-        OSError,
-        ValueError,
-        KeyError,
-        BundleValidationError,
-        ArchiveValidationError,
-        IpaValidationError,
-        subprocess.CalledProcessError,
-    ) as e:
+    except (PipelineError, IpaForgeError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
         fail(str(e), json_output=json_output, code="patch_failed")
 
     if manifest_path is not None:
         try:
-            manifest_text = result.manifest.to_json() + "\n"
-            fd, tmp_name = tempfile.mkstemp(prefix=f".{manifest_path.name}.", suffix=".tmp", dir=manifest_path.parent)
-            tmp_path = Path(tmp_name)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(manifest_text)
-                tmp_path.replace(manifest_path)
-            finally:
-                tmp_path.unlink(missing_ok=True)
+            atomic_write_text(manifest_path, result.manifest.to_json() + "\n")
         except OSError as e:
             fail(f"cannot write manifest '{manifest_path}': {e}", json_output=json_output, code="manifest_write_failed")
 
@@ -294,7 +277,7 @@ def export_source(
     try:
         entry = build_app_entry(ipa, download_url)
         write_source_json(entry, output)
-    except (ValueError, OSError, KeyError, BadZipFile, IpaValidationError, TypeError) as e:
+    except (IpaForgeError, ValueError, OSError, KeyError, BadZipFile, TypeError) as e:
         fail(str(e), json_output=json_output, code="export_failed")
     if json_output:
         emit_json(output=str(output), entry=entry)
@@ -324,11 +307,10 @@ def cache_command(
             else:
                 typer.echo(f"Removed {removed} cached analysis/analyses from {objc_cache.cache_dir()}")
             return
-        entries = sorted(directory.glob("*.pickle")) if directory.is_dir() else []
-        il2cpp_entries = sorted(il2cpp_directory.glob("*.pickle")) if il2cpp_directory.is_dir() else []
-        total = sum(e.stat().st_size for e in entries + il2cpp_entries)
-        entry_count = len(entries) + len(il2cpp_entries)
-        il2cpp_count = len(il2cpp_entries)
+        objc_count, objc_bytes = objc_cache.namespace_stats("objc")
+        il2cpp_count, il2cpp_bytes = objc_cache.namespace_stats("il2cpp")
+        entry_count = objc_count + il2cpp_count
+        total = objc_bytes + il2cpp_bytes
     except OSError as e:
         fail(str(e), json_output=json_output, code="cache_failed")
     if json_output:
@@ -347,15 +329,26 @@ def cache_command(
         typer.secho("FORGE_NO_CACHE is set -- the cache is bypassed", fg=typer.colors.YELLOW)
 
 
+def _gui_runtime() -> Any:
+    try:
+        import uvicorn
+
+        from ipa_forge.gui import app as _gui_app  # noqa: F401 -- validates fastapi/multipart are installed
+    except ImportError:
+        fail(
+            "GUI dependencies are not installed; install them with: pip install 'ipa-forge[gui]'",
+            code="gui_unavailable",
+        )
+    return uvicorn
+
+
 @app.command()
 def gui(
     host: str = typer.Option("127.0.0.1", "--host"),
     port: int = typer.Option(8765, "--port"),
 ) -> None:
     """Launch the local web GUI (wraps the same pipeline as `forge patch`)."""
-    import uvicorn
-
-    uvicorn.run("ipa_forge.gui.app:app", host=host, port=port)
+    _gui_runtime().run("ipa_forge.gui.app:app", host=host, port=port)
 
 
 app.add_typer(_hooks.app, name="hooks")

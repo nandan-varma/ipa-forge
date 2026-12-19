@@ -197,13 +197,15 @@ forge cache --clear
 ### `forge verify-output --base <ipa> --output <ipa> [--manifest <json>]`
 
 With an applied manifest, requires the input SHA-256 to match and checks the
-output SHA-256 when recorded,
-compares Payload file inventories against `files_added`/`files_removed`, and
-rejects changed files outside `files_modified`. For each recorded binary
-operation it replays every edit against the base, checks the original bytes,
-and requires the entire output binary to equal the replayed bytes. File
-paths in new manifests are relative to the app root. A directory added or
-removed by a resource operation covers its descendants.
+output SHA-256 when recorded, compares Payload file inventories against
+`files_added`/`files_removed`, and rejects changed files outside
+`files_modified`. For each recorded binary operation it replays every edit
+against the base, checks the original bytes, and requires the entire output
+binary to equal the replayed bytes. When a manifest adds files or modifies
+non-binary files (whose contents cannot be replayed from the base), a
+recorded `output_sha256` is required. File paths in new manifests are
+relative to the app root. A directory added or removed by a resource
+operation covers its descendants.
 
 ```bash
 forge patch --ipa App.ipa --patches patch.yaml --no-sign \
@@ -526,6 +528,8 @@ Profile selection rules (see `signing/profile.py::ProfilePool`):
 ## The web GUI
 
 `forge gui` → open [http://127.0.0.1:8765](http://127.0.0.1:8765).
+Install the optional GUI extra first (`pip install "ipa-forge[gui]"` or
+`pipx install "ipa-forge[gui]"`).
 
 The GUI is deliberately minimal — it does not accept an arbitrary patch
 definition. It drops an IPA, auto-detects which locally-discovered patch set

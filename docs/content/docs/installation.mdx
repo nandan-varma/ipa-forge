@@ -47,6 +47,10 @@ Either way, this installs the `forge` command:
 forge --version
 ```
 
+The FastAPI/uvicorn web GUI is an optional extra: install
+`"ipa-forge[gui]"` (e.g. `pipx install "ipa-forge[gui]"`) before running
+`forge gui`.
+
 ## Platform and tool requirements
 
 Python 3.11+ is required. The table describes the tools each path actually
@@ -57,11 +61,12 @@ uses; availability of a Python wheel alone does not establish OS support.
 | `forge lint` | Python dependencies only |
 | `forge inspect`, `forge validate` | `unzip`; macOS or Linux |
 | `forge analysis strings`, `symbols`, `security`, `il2cpp` | Python/LIEF; `unzip` when using `--ipa` |
-| `forge hooks verify/find/audit/diff`, `analysis classdump/diff` | macOS Xcode Command Line Tools (`lipo`, `otool`); `unzip` for IPA input |
+| `forge hooks verify/find/audit/diff`, `analysis classdump/diff` | Python only; `unzip` for IPA input |
 | `forge hooks manifest` | Source scanning only; no Apple tools |
-| `forge patch --dry-run` | `unzip`; also `lipo`/`otool` when the definition declares hooks |
+| `forge patch --dry-run` | `unzip`; hook verification is pure Python |
 | `forge patch --no-sign` | Above, plus `zip`; no signing identity/profile needed |
 | Signed `forge patch` | macOS `codesign`/`security`, a Keychain signing identity, and a matching `.mobileprovision` |
+| `forge gui` | Optional `[gui]` extra (`fastapi`, `uvicorn`, `python-multipart`) |
 
 Windows is not currently covered by CI. Archive extraction/repacking uses
 Unix `unzip`/`zip` semantics, including symlink preservation.
@@ -77,20 +82,22 @@ forge doctor --gui
 forge doctor --objc --signing --json
 ```
 
-By default this checks `unzip` and `zip`. `--definition` also lints the YAML
-and checks Apple analysis tools if it declares hooks. `--gui` checks the
-configured patch-set root. `--objc` and `--signing` request the corresponding
-Apple tools. Exit `1` means a requested check failed; every failure includes
-a suggested fix. This checks tool presence, not signing credentials or
-on-device behavior.
+By default this checks `unzip` and `zip`. `--definition` also lints and
+loads the YAML (hook verification is pure Python, so no extra tools are
+needed). `--gui` checks the configured patch-set root. `--signing` checks
+macOS and the `codesign`/`security` tools; `--objc` is accepted for
+compatibility and needs no extra tools. Exit `1` means a requested check
+failed; every failure includes a suggested fix. This checks tool presence,
+not signing credentials or on-device behavior.
 
 ### Before using the GUI
 
 The GUI discovers **your own** patch definitions; the package ships no
-third-party patch sets. Put each definition at
+third-party patch sets. Install the optional GUI extra, put each definition at
 `/path/to/patches/<app>/<app>.yaml`, keep its assets alongside it, then run:
 
 ```bash
+pip install "ipa-forge[gui]"   # or: pipx inject ipa-forge fastapi uvicorn python-multipart
 IPA_FORGE_PATCHES_DIR=/path/to/patches forge gui
 ```
 
@@ -113,17 +120,17 @@ runs in a temporary directory and is removed afterward. It requires `zip`
 and `unzip`; no Apple tools, signing credentials, downloads, or device are
 needed. This tests the patch engine, not installation on a real iPhone.
 
-### Released 0.4.0 quickstart
+### Released 0.4.1 quickstart
 
-This example is tested against release **0.4.0** and uses fixtures pinned to
+This example is tested against release **0.4.1** and uses fixtures pinned to
 that release. No app of your own needed yet — the repository ships a synthetic test
 fixture you can patch immediately after installing:
 
 ```bash
-curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.4.0/fixtures/synthetic_app.ipa
-curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.4.0/fixtures/patches/example.yaml
+curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.4.1/fixtures/synthetic_app.ipa
+curl -LO https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.4.1/fixtures/patches/example.yaml
 mkdir -p assets && curl -Lo assets/patched_asset.txt \
-  https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.4.0/fixtures/patches/assets/patched_asset.txt
+  https://raw.githubusercontent.com/nandan-varma/ipa-forge/v0.4.1/fixtures/patches/assets/patched_asset.txt
 
 forge inspect synthetic_app.ipa
 forge patch --ipa synthetic_app.ipa --patches example.yaml \

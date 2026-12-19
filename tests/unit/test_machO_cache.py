@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import pickle
+import stat
 from pathlib import Path
 
 import pytest
@@ -142,3 +144,35 @@ def test_cache_is_isolated_from_the_real_home_dir():
     touch the developer's real cache."""
     assert "FORGE_CACHE_DIR" in os.environ
     assert Path.home() not in cache.cache_dir().parents
+
+
+class _NotAllowed:
+    pass
+
+
+def test_restricted_unpickler_rejects_foreign_classes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("FORGE_CACHE_DIR", str(tmp_path))
+    entry = cache.entry_path("objc", 1, "0" * 64)
+    entry.parent.mkdir(parents=True)
+    entry.write_bytes(pickle.dumps(_NotAllowed()))
+    assert cache.load_entry(entry, lambda _value: True) is None
+
+
+def test_cache_entries_are_private_and_stats_are_shared(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("FORGE_CACHE_DIR", str(tmp_path))
+    entry = cache.entry_path("objc", 1, "a" * 64)
+    cache.store_entry(entry, {"x": 1}, max_entries=4)
+    assert stat.S_IMODE(entry.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(entry.stat().st_mode) == 0o600
+    count, size = cache.namespace_stats("objc")
+    assert count == 1 and size == entry.stat().st_size
+    assert cache.clear_namespace("objc") == 1
+    assert cache.namespace_stats("objc") == (0, 0)
+
+
+def test_load_entry_rejects_wrong_shape_via_validator(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("FORGE_CACHE_DIR", str(tmp_path))
+    entry = cache.entry_path("objc", 1, "b" * 64)
+    cache.store_entry(entry, {"wrong": True}, max_entries=4)
+    assert cache.load_entry(entry, lambda value: isinstance(value, list)) is None
+    assert cache.load_entry(entry, lambda value: isinstance(value, dict)) == {"wrong": True}

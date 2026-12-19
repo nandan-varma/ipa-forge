@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Shared CLI helpers. The extraction helper lives in the bundle domain
-(ipa_forge.bundle.ipa.validate_and_extract); this module re-exports it so
-CLI code reads cleanly, and provides the --app-dir resolution used by the
-`forge hooks` and `forge analysis` commands to skip re-extraction during
-iteration."""
+"""Shared CLI helpers. The extraction helper lives in the validator/extraction
+boundary (ipa_forge.validators.ipa_validator.validate_and_extract); this
+module provides the --app-dir resolution used by the `forge hooks` and
+`forge analysis` commands to skip re-extraction during iteration."""
 
 from __future__ import annotations
 
@@ -12,7 +11,7 @@ from pathlib import Path
 
 import typer
 
-from ipa_forge.bundle.ipa import validate_and_extract as validated_extract
+from ipa_forge.validators.ipa_validator import validate_and_extract as validated_extract
 
 
 def resolve_app_path(ipa: Path | None, app_dir: Path | None, dest: Path) -> Path:

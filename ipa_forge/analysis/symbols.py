@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Linked libraries + imported/exported symbols for a Mach-O executable --
-`otool -L` + `nm`, backed by LIEF's structured symbol table instead of
-shelling out and parsing text."""
+LIEF's structured symbol table instead of shelling out to
+`otool -L` / `nm` and parsing text."""
 
 from __future__ import annotations
 

@@ -23,15 +23,17 @@ import typer
 
 from ipa_forge.analysis.classdump import render_analysis, select_analysis
 from ipa_forge.analysis.diff import diff_analyses, render_diff
-from ipa_forge.analysis.il2cpp import Il2CppError, index_for_app
+from ipa_forge.analysis.il2cpp import index_for_app
 from ipa_forge.analysis.security import analyze_security, render_security_posture
 from ipa_forge.analysis.strings import strings_in_bundle
 from ipa_forge.analysis.symbols import analyze_symbols
 from ipa_forge.bundle.ipa import load_bundle
 from ipa_forge.bundle.models import AppBundle
 from ipa_forge.cli.common import extract_or_use, resolve_app_path
+from ipa_forge.errors import IpaForgeError
+from ipa_forge.fileio import atomic_write_text
 from ipa_forge.machO.arch import AmbiguousArchError, ArchNotFoundError, NotMachOError
-from ipa_forge.machO.detect import bundle_executable_paths
+from ipa_forge.machO.detect import bundle_executable_labels, bundle_executable_paths
 from ipa_forge.machO.objc import analyze_bundle
 
 app = typer.Typer(help="General-purpose IPA reverse engineering: class-dump, strings, symbols, security, diff, IL2CPP.")
@@ -92,7 +94,7 @@ def analysis_il2cpp(
                 for a, c in index.callers(targets)[:limit]
             ]
     except (
-        Il2CppError,
+        IpaForgeError,
         ValueError,
         OSError,
         KeyError,
@@ -126,14 +128,8 @@ def _select_binary(bundle: AppBundle, binary: str | None) -> Path:
     the given substring."""
     if binary is None:
         return bundle.root / bundle.main_executable_name
-    relative_by_path: dict[Path, str] = {
-        bundle.root / bundle.main_executable_name: str(Path("Payload") / bundle.root.name / bundle.main_executable_name)
-    }
-    for target in bundle.executables:
-        if target.kind != "main":
-            relative_by_path[target.path] = target.bundle_relative
-    paths = bundle_executable_paths(bundle)
-    labeled = [(p, relative_by_path.get(p, p.name)) for p in paths]
+    relative_by_path = bundle_executable_labels(bundle)
+    labeled = [(p, relative_by_path.get(p, p.name)) for p in bundle_executable_paths(bundle)]
     matches = [(p, rel) for p, rel in labeled if binary in rel]
     if not matches:
         typer.secho(f"error: no executable matching '{binary}' found in the bundle", fg=typer.colors.RED, err=True)
@@ -174,7 +170,7 @@ def analysis_classdump(
         try:
             bundle = load_bundle(app_path)
             analysis = analyze_bundle(bundle)
-        except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as e:
+        except (IpaForgeError, ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as e:
             _clean_error(e)
 
     if class_name and class_name not in analysis.classes and not json_output:
@@ -207,7 +203,7 @@ def analysis_classdump(
     empty = not analysis.classes if names_only else not (analysis.classes or analysis.protocols or analysis.categories)
     if output:
         try:
-            output.write_text(text + "\n")
+            atomic_write_text(output, text + "\n")
         except OSError as e:
             _clean_error(e)
         typer.echo(f"wrote {output}")
@@ -268,16 +264,24 @@ def analysis_symbols(
     arch: str | None = typer.Option(None, "--arch", help="Architecture slice, required for a universal binary"),
 ) -> None:
     """Linked libraries and imported/exported symbols for one Mach-O
-    executable in the bundle (`otool -L` + `nm`, structured)."""
+    executable in the bundle (LIEF structured symbol table)."""
     with tempfile.TemporaryDirectory(prefix="ipa_forge_analysis_") as tmp:
         app_path = extract_or_use(ipa, app_dir, Path(tmp))
         try:
             bundle = load_bundle(app_path)
             target = _select_binary(bundle, binary)
             result = analyze_symbols(target, arch)
-        except (AmbiguousArchError, ArchNotFoundError, NotMachOError) as e:
-            _clean_error(e)
-        except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as e:
+        except (
+            AmbiguousArchError,
+            ArchNotFoundError,
+            NotMachOError,
+            IpaForgeError,
+            ValueError,
+            OSError,
+            KeyError,
+            TypeError,
+            subprocess.CalledProcessError,
+        ) as e:
             _clean_error(e)
 
     typer.echo(f"{result.binary} ({result.arch})")
@@ -344,7 +348,7 @@ def analysis_diff(
         try:
             old_path = resolve_app_path(old_ipa, old_app_dir, Path(tmp) / "old")
             new_path = resolve_app_path(new_ipa, new_app_dir, Path(tmp) / "new")
-        except (ValueError, OSError, subprocess.CalledProcessError) as e:
+        except (ValueError, OSError, IpaForgeError, subprocess.CalledProcessError) as e:
             _clean_error(e)
         try:
             bundle_old = load_bundle(old_path)

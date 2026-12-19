@@ -82,3 +82,29 @@ def test_plist_edit_spec_parses_and_builds_operation():
     assert len(ops) == 2
     assert ops[0].key == "Foo" and ops[0].value == "bar" and ops[0].path == "Info.plist"
     assert ops[1].key == "Baz" and ops[1].path == "Frameworks/F.framework/Info.plist"
+
+
+def test_dry_run_rejects_unserializable_value_without_mutating(tmp_path: Path, fake_ipa: Path):
+    ctx = _bundle_ctx(tmp_path, fake_ipa)
+    before = (ctx.bundle.root / "Info.plist").read_bytes()
+    op = PlistEditOp(op_id="bad", action="set", key="Bad", value=object())
+    result = op.dry_run(ctx)
+    assert result.status == "failed" and "plist-serializable" in result.message
+    assert op.apply(ctx).status == "failed"
+    assert (ctx.bundle.root / "Info.plist").read_bytes() == before
+
+
+def test_plist_edit_preserves_binary_plist_format_and_mode(tmp_path: Path, fake_ipa: Path):
+    import plistlib
+    import stat
+
+    ctx = _bundle_ctx(tmp_path, fake_ipa)
+    path = ctx.bundle.root / "Info.plist"
+    path.write_bytes(plistlib.dumps(read_plist(path), fmt=plistlib.FMT_BINARY))
+    path.chmod(0o644)
+    op = PlistEditOp(op_id="p", action="set", key="MinimumOSVersion", value="14.0")
+    assert op.apply(ctx).status == "applied"
+    raw = path.read_bytes()
+    assert raw.startswith(b"bplist")
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    assert plistlib.loads(raw)["MinimumOSVersion"] == "14.0"

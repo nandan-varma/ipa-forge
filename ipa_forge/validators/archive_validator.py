@@ -8,11 +8,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from ipa_forge.bundle.ipa import extract_ipa, load_bundle
+from ipa_forge.errors import IpaForgeError
 from ipa_forge.validators.bundle_validator import validate_bundle
 from ipa_forge.validators.ipa_validator import validate_ipa_structure
 
 
-class ArchiveValidationError(Exception):
+class ArchiveValidationError(IpaForgeError):
     pass
 
 

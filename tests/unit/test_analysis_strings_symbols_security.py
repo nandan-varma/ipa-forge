@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """strings/symbols/security posture -- real compiled binaries, not mocks
-(the codebase's convention: exercise the actual otool/LIEF-backed parsing
+(the codebase's convention: exercise the actual LIEF-backed parsing
 path rather than stubbing it out)."""
 
 from __future__ import annotations

@@ -93,15 +93,17 @@ def diff_analyses(
     for name in set(old.classes) & set(new.classes):
         old_cls = old.classes[name]
         new_cls = new.classes[name]
+        old_inst, old_cls_methods = set(old_cls.inst), set(old_cls.cls)
+        new_inst, new_cls_methods = set(new_cls.inst), set(new_cls.cls)
         moves = [
             (selector, "instance", "class")
-            for selector in set(old_cls.inst) & set(new_cls.cls)
-            if selector not in new_cls.inst
+            for selector in old_inst & new_cls_methods
+            if selector not in old_cls_methods and selector not in new_inst
         ]
         moves += [
             (selector, "class", "instance")
-            for selector in set(old_cls.cls) & set(new_cls.inst)
-            if selector not in new_cls.cls
+            for selector in old_cls_methods & new_inst
+            if selector not in old_inst and selector not in new_cls_methods
         ]
         if moves:
             moved_methods[name] = sorted(moves)

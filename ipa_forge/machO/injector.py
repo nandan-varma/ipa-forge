@@ -12,6 +12,9 @@ one of the four explicit statuses below.
 from __future__ import annotations
 
 import enum
+import os
+import stat
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,8 +24,7 @@ from ipa_forge.machO.arch import (
     AmbiguousArchError,
     ArchNotFoundError,
     NotMachOError,
-    arch_name,
-    require_slice,
+    select_slice,
 )
 
 
@@ -43,30 +45,6 @@ _FACTORY_BY_LOAD_COMMAND = {
     "LC_LOAD_DYLIB": lief.MachO.DylibCommand.load_dylib,
     "LC_LOAD_WEAK_DYLIB": lief.MachO.DylibCommand.weak_lib,
 }
-
-
-def _select_slice(fat: lief.MachO.FatBinary, arch: str | None) -> lief.MachO.Binary:
-    """Like machO.arch.load_macho, but keeps the FatBinary container so the
-    caller can write it back whole -- writing an individually-selected slice
-    directly (`binary.write(path)`) discards every *other* slice in a
-    universal binary, silently corrupting it."""
-    if len(fat) == 1:
-        binary = require_slice(fat, 0)
-        actual = arch_name(binary)
-        if arch is not None and actual != arch:
-            raise ArchNotFoundError(f"architecture '{arch}' not found; available: [{actual}]")
-        return binary
-
-    available = [arch_name(require_slice(fat, i)) for i in range(len(fat))]
-    if arch is None:
-        raise AmbiguousArchError(
-            f"universal binary with architectures {available}; an explicit `arch:` selector is required"
-        )
-    for i in range(len(fat)):
-        binary = require_slice(fat, i)
-        if arch_name(binary) == arch:
-            return binary
-    raise ArchNotFoundError(f"architecture '{arch}' not found; available: {available}")
 
 
 def _validate_load_name(dylib_install_name: str) -> InjectionResult | None:
@@ -101,7 +79,7 @@ def _prepare_injection(
         )
 
     try:
-        binary = _select_slice(fat, arch)
+        binary = select_slice(fat, arch, path_label=str(target_path))
     except NotMachOError as e:
         return fat, None, InjectionResult(InjectionStatus.INJECTION_UNSUPPORTED, str(e))
     except (AmbiguousArchError, ArchNotFoundError) as e:
@@ -151,9 +129,19 @@ def inject_dylib(
     add_error = _add_load_command(binary, dylib_install_name, load_command)
     if add_error is not None:
         return add_error
+    tmp_path: Path | None = None
     try:
-        fat.write(str(target_path))
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{target_path.name}.", suffix=".tmp", dir=target_path.parent)
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        fat.write(str(tmp_path))
+        os.chmod(tmp_path, stat.S_IMODE(target_path.stat().st_mode))
+        os.replace(tmp_path, target_path)
+        tmp_path = None
     except Exception as e:  # noqa: BLE001 -- LIEF raises broad/internal exception types on malformed input
         return InjectionResult(InjectionStatus.INJECTION_FAILED, f"LIEF injection failed: {e}")
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
     return InjectionResult(InjectionStatus.INJECTED, f"added {load_command} {dylib_install_name}")

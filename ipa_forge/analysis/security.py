@@ -2,8 +2,7 @@
 """Read-only Mach-O security/build posture: PIE, encryption-flag detection
 (never decryption -- see the module docstring boundary in
 `ipa_forge.analysis`), stack protector, an ARC heuristic, min-OS, and
-platform. The same kind of static check `otool -l`/jtool2's `--sig` print,
-as structured data instead of text to grep."""
+platform, exposed as structured data instead of text to grep."""
 
 from __future__ import annotations
 

@@ -14,8 +14,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ipa_forge.errors import IpaForgeError
 
-class SigningBackendError(Exception):
+
+class SigningBackendError(IpaForgeError):
     pass
 
 
@@ -60,7 +62,7 @@ def decode_provisioning_profile(path: Path) -> dict[str, Any]:
         )
     try:
         decoded = plistlib.loads(result.stdout)
-    except (plistlib.InvalidFileException, ValueError, Exception) as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 -- plistlib can raise multiple parse errors
         raise SigningBackendError(f"provisioning profile {path} is not a valid plist: {e}") from e
     if not isinstance(decoded, dict):
         raise SigningBackendError(f"provisioning profile {path} did not decode to a plist dictionary")

@@ -196,11 +196,12 @@ implementing it).
 
 ### Linux support boundary
 
-`signing/` requires macOS `codesign`/`security`. Objective-C metadata
-analysis (`machO/objc.py`) invokes `lipo`/`otool`: hooks verification,
-classdump, diffs, and patches with declared hooks need Xcode CLT, including
-dry-runs. Strings, symbols, security posture, and IL2CPP analysis do not
-invoke those Apple tools. IPA extraction/repacking needs `unzip`/`zip`.
+Objective-C and IL2CPP metadata analysis read the arm64 Mach-O slice directly
+in Python (no `lipo`/`otool`), so hooks verification, classdump, diffs, and
+patches with declared hooks work on Linux too. Strings, symbols, security
+posture, and IL2CPP analysis are also pure Python/LIEF. `signing/` still
+requires macOS `codesign`/`security`. IPA extraction/repacking needs
+`unzip`/`zip`.
 See `docs/content/docs/installation.mdx` for per-command requirements.
 
 ### Test fixture

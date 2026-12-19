@@ -4,7 +4,7 @@
 Trusted-input model: `source:` paths resolve relative to the patch definition
 file and are intentionally *not* sandboxed -- the definition, the IPA, and the
 signing credentials are all supplied by the same trusted user, so a definition
-may reference an absolute path or sibling directory (F9). Revisit if the GUI
+may reference an absolute path or sibling directory. Revisit if the GUI
 ever serves untrusted/multi-user uploads.
 """
 
@@ -13,7 +13,9 @@ from __future__ import annotations
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from typing import ClassVar
 
+from ipa_forge.fileio import atomic_write_bytes
 from ipa_forge.patch.base import PatchContext, PatchResult
 from ipa_forge.patch.paths import BundlePathError, resolve_bundle_path, resolve_bundle_path_for_removal
 
@@ -22,7 +24,7 @@ from ipa_forge.patch.paths import BundlePathError, resolve_bundle_path, resolve_
 class _SourceCopyOp:
     """Shared fields + resolution for ops that copy a patch-source-relative
     file/dir into the bundle. `path` is sandboxed to the bundle root; `source`
-    resolves against the patch set dir (trusted-input model, see F9)."""
+    resolves against the patch set dir (trusted-input model)."""
 
     op_id: str
     path: str
@@ -36,6 +38,8 @@ class _SourceCopyOp:
 
 @dataclass
 class ResourceReplaceOp(_SourceCopyOp):
+    phase: ClassVar[int] = 0
+
     def dry_run(self, ctx: PatchContext) -> PatchResult:
         try:
             dest, src = self._resolve(ctx)
@@ -49,7 +53,12 @@ class ResourceReplaceOp(_SourceCopyOp):
                 status="failed",
                 message=f"destination '{dest}' does not exist (use resource_add to create new files)",
             )
-        return PatchResult(op_id=self.op_id, status="dry_run_ok")
+        return PatchResult(
+            op_id=self.op_id,
+            status="dry_run_ok",
+            files_touched=[dest],
+            category="modified",
+        )
 
     def apply(self, ctx: PatchContext) -> PatchResult:
         dry = self.dry_run(ctx)
@@ -57,7 +66,7 @@ class ResourceReplaceOp(_SourceCopyOp):
             return dry
         dest, src = self._resolve(ctx)
         try:
-            dest.write_bytes(src.read_bytes())
+            atomic_write_bytes(dest, src.read_bytes())
         except OSError as e:
             return PatchResult(op_id=self.op_id, status="failed", message=f"failed to replace '{dest}': {e}")
         return PatchResult(
@@ -67,6 +76,8 @@ class ResourceReplaceOp(_SourceCopyOp):
 
 @dataclass
 class ResourceAddOp(_SourceCopyOp):
+    phase: ClassVar[int] = 0
+
     def dry_run(self, ctx: PatchContext) -> PatchResult:
         try:
             dest, src = self._resolve(ctx)
@@ -80,7 +91,7 @@ class ResourceAddOp(_SourceCopyOp):
                 status="failed",
                 message=f"destination '{dest}' already exists (use resource_replace to overwrite)",
             )
-        return PatchResult(op_id=self.op_id, status="dry_run_ok")
+        return PatchResult(op_id=self.op_id, status="dry_run_ok", files_touched=[dest], category="added")
 
     def apply(self, ctx: PatchContext) -> PatchResult:
         dry = self.dry_run(ctx)
@@ -93,7 +104,7 @@ class ResourceAddOp(_SourceCopyOp):
                 shutil.copytree(src, dest, symlinks=True)
             else:
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(src.read_bytes())
+                atomic_write_bytes(dest, src.read_bytes())
         except OSError as e:
             return PatchResult(op_id=self.op_id, status="failed", message=f"failed to add '{dest}': {e}")
         return PatchResult(
@@ -103,6 +114,7 @@ class ResourceAddOp(_SourceCopyOp):
 
 @dataclass
 class ResourceRemoveOp:
+    phase: ClassVar[int] = 0
     op_id: str
     path: str
 
@@ -116,7 +128,7 @@ class ResourceRemoveOp:
             return PatchResult(op_id=self.op_id, status="failed", message=str(e))
         if not dest.exists() and not dest.is_symlink():
             return PatchResult(op_id=self.op_id, status="failed", message=f"destination '{dest}' does not exist")
-        return PatchResult(op_id=self.op_id, status="dry_run_ok")
+        return PatchResult(op_id=self.op_id, status="dry_run_ok", files_touched=[dest], category="removed")
 
     def apply(self, ctx: PatchContext) -> PatchResult:
         dry = self.dry_run(ctx)

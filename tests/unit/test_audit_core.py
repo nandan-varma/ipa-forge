@@ -235,7 +235,13 @@ def test_verify_output_rejects_bogus_manifest_and_allows_nested_app_paths(tmp_pa
         z.writestr("Payload/App.app/Watch/Watch.app/Info.plist", "w")
     nested_manifest = tmp_path / "nested.json"
     nested_manifest.write_text(
-        json.dumps({"input_sha256": sha256_of(base), "files_added": ["Watch/Watch.app/Info.plist"]})
+        json.dumps(
+            {
+                "input_sha256": sha256_of(base),
+                "output_sha256": sha256_of(nested_out),
+                "files_added": ["Watch/Watch.app/Info.plist"],
+            }
+        )
     )
     verify_output(base, nested_out, nested_manifest)
 
