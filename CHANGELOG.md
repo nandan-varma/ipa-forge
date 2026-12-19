@@ -5,6 +5,31 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-18
+
+### Fixed
+
+- Hardened the core engine and validators: IL2CPP v31 metadata layout/bounds
+  fixes, strict patch schema/version-range validation, safe bundle-relative
+  paths and removing `--no-sign` stale signatures/profiles, nested-bundle
+  inventory classification, thin/arm64e architecture checks, ambiguous
+  executable detection, and profile wildcard support with correct entitlement
+  concretization.
+- Hardened archive/output verification and GUI security: IPA archive preflight
+  checks for traversal/symlink/size issues, stricter manifest/output path and
+  inventory checks, plist type validation, GUI XSS removal, and safer cache
+  handling.
+- Fixed hook verification and tooling: category method resolution,
+  system-class/added-hook checks, scanner comment/Objective-C++ coverage,
+  safe atomic `hooks manifest --inplace`, and required-only `hooks diff`
+  exit semantics.
+- Improved CLI/GUI error handling and reliability with structured errors
+  across malformed inputs, GUI request-state handling, architecture input for
+  security analysis, atomic manifest/output writes, and clearer script
+  failures.
+- Added regression coverage for the audit findings and updated the published
+  JSON Schema and docs.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added
