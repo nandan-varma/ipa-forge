@@ -23,7 +23,8 @@ def build_app_entry(ipa_path: Path, download_url: str) -> dict[str, Any]:
         validate_ipa_structure(ipa_path)
         app_path = extract_ipa(ipa_path, Path(tmp))
         bundle = load_bundle(app_path)
-        name = bundle.info_plist.get("CFBundleName", bundle.main_executable_name)
+        raw_name = bundle.info_plist.get("CFBundleName")
+        name = raw_name if isinstance(raw_name, str) and raw_name else bundle.main_executable_name
         bundle_id = bundle.bundle_id
         version = bundle.version
         build = bundle.build
@@ -41,4 +42,10 @@ def build_app_entry(ipa_path: Path, download_url: str) -> dict[str, Any]:
 
 def write_source_json(entry: dict[str, Any], path: Path, source_name: str = "ipa-forge patched apps") -> None:
     source = {"name": source_name, "apps": [entry]}
-    path.write_text(json.dumps(source, indent=2))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    try:
+        tmp.write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)

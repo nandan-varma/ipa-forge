@@ -9,12 +9,14 @@ those correctly while `zipfile` does not preserve them by default.
 
 from __future__ import annotations
 
+import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 from ipa_forge.bundle.inventory import build_inventory
 from ipa_forge.bundle.models import AppBundle
-from ipa_forge.bundle.plist import read_plist
+from ipa_forge.bundle.plist import read_plist, validate_info_plist
 
 
 def _run_archive_command(args: list[str], *, cwd: Path | None = None) -> None:
@@ -34,8 +36,10 @@ def extract_ipa(ipa_path: Path, dest_dir: Path) -> Path:
     here we only require the extraction to yield exactly one Payload/*.app.
     """
     dest_dir.mkdir(parents=True, exist_ok=True)
-    _run_archive_command(["unzip", "-qq", "-o", str(ipa_path), "-d", str(dest_dir)])
+    _run_archive_command(["unzip", "-qq", "-o", str(ipa_path.resolve()), "-d", str(dest_dir.resolve())])
     payload_dir = dest_dir / "Payload"
+    if not payload_dir.is_dir():
+        raise FileNotFoundError(f"no Payload/ directory found under {dest_dir}")
     apps = [p for p in payload_dir.iterdir() if p.is_dir() and p.name.endswith(".app")]
     if len(apps) != 1:
         raise FileNotFoundError(f"expected exactly one Payload/*.app bundle under {payload_dir}, found {len(apps)}")
@@ -51,9 +55,16 @@ def repack_ipa(extraction_root: Path, output_path: Path) -> Path:
     # working directory before changing cwd.
     output_path = output_path.resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    if output_path.exists():
-        output_path.unlink()
-    _run_archive_command(["zip", "-qq", "-r", "-y", str(output_path), "Payload"], cwd=extraction_root)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{output_path.name}.", suffix=".tmp", dir=output_path.parent)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    tmp_path.unlink(missing_ok=True)
+    try:
+        _run_archive_command(["zip", "-qq", "-r", "-y", str(tmp_path), "Payload"], cwd=extraction_root)
+        tmp_path.replace(output_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
     return output_path
 
 
@@ -73,6 +84,7 @@ def load_bundle(app_path: Path) -> AppBundle:
     """Build an AppBundle model (with full inventory) from an already-extracted .app."""
     info_plist_path = app_path / "Info.plist"
     info_plist = read_plist(info_plist_path)
+    validate_info_plist(info_plist)
 
     bundle = AppBundle(
         root=app_path,

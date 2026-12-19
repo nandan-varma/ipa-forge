@@ -12,7 +12,7 @@ from ipa_forge.machO.arch import (
     NotMachOError,
     slice_byte_range,
 )
-from ipa_forge.patch.base import PatchContext, PatchResult
+from ipa_forge.patch.base import ExecutableTargetError, PatchContext, PatchResult
 
 
 class PatternError(Exception):
@@ -101,10 +101,16 @@ class BinaryReplaceOp:
     a disassembler). Recorded in the manifest; never used for matching."""
 
     def _resolve_target(self, ctx: PatchContext) -> Path:
-        for target in ctx.bundle.executables:
-            if Path(target.bundle_relative).name == self.executable:
-                return target.path
-        raise FileNotFoundError(f"executable '{self.executable}' not found in bundle inventory")
+        matches = [target for target in ctx.bundle.executables if Path(target.bundle_relative).name == self.executable]
+        if not matches:
+            raise ExecutableTargetError(f"executable '{self.executable}' not found in bundle inventory")
+        if len(matches) > 1:
+            paths = ", ".join(target.bundle_relative for target in matches)
+            raise ExecutableTargetError(
+                f"executable '{self.executable}' is ambiguous in bundle inventory ({paths}); "
+                "rename the duplicate executable or choose a unique one"
+            )
+        return matches[0].path
 
     def validate_patterns(self) -> bytes:
         """Parse `pattern`/`replacement` and check they agree, returning the
@@ -163,7 +169,15 @@ class BinaryReplaceOp:
     def dry_run(self, ctx: PatchContext) -> PatchResult:
         try:
             target_path, data, replacement, offsets = self._plan(ctx)
-        except (FileNotFoundError, PatternError, NotMachOError, AmbiguousArchError, ArchNotFoundError) as e:
+        except (
+            ExecutableTargetError,
+            FileNotFoundError,
+            OSError,
+            PatternError,
+            NotMachOError,
+            AmbiguousArchError,
+            ArchNotFoundError,
+        ) as e:
             return PatchResult(op_id=self.op_id, status="failed", message=str(e))
 
         error = self._check_match_count(offsets)
@@ -176,7 +190,15 @@ class BinaryReplaceOp:
     def apply(self, ctx: PatchContext) -> PatchResult:
         try:
             target_path, data, replacement, offsets = self._plan(ctx)
-        except (FileNotFoundError, PatternError, NotMachOError, AmbiguousArchError, ArchNotFoundError) as e:
+        except (
+            ExecutableTargetError,
+            FileNotFoundError,
+            OSError,
+            PatternError,
+            NotMachOError,
+            AmbiguousArchError,
+            ArchNotFoundError,
+        ) as e:
             return PatchResult(op_id=self.op_id, status="failed", message=str(e))
 
         error = self._check_match_count(offsets)
@@ -188,7 +210,10 @@ class BinaryReplaceOp:
         buf = bytearray(data)
         for offset in offsets:
             buf[offset : offset + len(replacement)] = replacement
-        target_path.write_bytes(bytes(buf))
+        try:
+            target_path.write_bytes(bytes(buf))
+        except OSError as e:
+            return PatchResult(op_id=self.op_id, status="failed", message=f"failed to write '{target_path}': {e}")
 
         return PatchResult(
             op_id=self.op_id,

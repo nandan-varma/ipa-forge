@@ -81,15 +81,16 @@ _SECTIONS = (
     "assemblies",
     "field_refs",
 )
-_STRUCT_SIZES = {
-    "string_literals": 8,
-    "methods": 36,
-    "fields": 12,
-    "generic_parameters": 12,
-    "type_definitions": 88,
-    "images": 40,
-    "field_refs": 8,
+_SECTION_FORMATS = {
+    "string_literals": "<II",
+    "methods": "<7i4H",
+    "fields": "<3i",
+    "generic_parameters": "<2i2h2H",
+    "type_definitions": "<16i8H2I",
+    "images": "<10i",
+    "field_refs": "<2i",
 }
+_STRUCT_SIZES = {name: struct.calcsize(fmt) for name, fmt in _SECTION_FORMATS.items()}
 
 USAGE_KINDS = {1: "type", 2: "type", 3: "method", 4: "field", 5: "string", 6: "method"}
 _PRIMITIVES = {
@@ -145,20 +146,34 @@ class MachOImage:
 
     def __init__(self, data: bytes) -> None:
         self.data = _arm64_slice(data)
-        magic, cputype, _, _, ncmds, _, _, _ = struct.unpack_from("<8I", self.data, 0)
+        if len(self.data) < 32:
+            raise Il2CppError("Mach-O header is truncated")
+        magic, cputype, cpusubtype, _, ncmds, sizeofcmds, _, _ = struct.unpack_from("<8I", self.data, 0)
         if magic != 0xFEEDFACF or cputype != _CPU_TYPE_ARM64:
             raise Il2CppError("not a 64-bit arm64 Mach-O")
+        if (cpusubtype & 0x00FFFFFF) == 2:  # CPU_SUBTYPE_ARM64E
+            raise Il2CppError("arm64e Mach-O is not supported by the IL2CPP reader")
+        if ncmds > 100_000 or 32 + sizeofcmds > len(self.data):
+            raise Il2CppError("Mach-O load commands are malformed")
         self.segments: list[tuple[str, int, int, int, int]] = []  # name, vmaddr, vmsize, fileoff, filesize
         self.sections: list[Section] = []
         self.function_starts: list[int] = []
         function_starts_cmd: tuple[int, int] | None = None
         off = 32
         for _ in range(ncmds):
+            if off + 8 > len(self.data):
+                raise Il2CppError("Mach-O load command is truncated")
             cmd, cmdsize = struct.unpack_from("<2I", self.data, off)
+            if cmdsize < 8 or off + cmdsize > len(self.data):
+                raise Il2CppError("Mach-O load command has an invalid size")
             if cmd == _LC_SEGMENT_64:
+                if cmdsize < 72:
+                    raise Il2CppError("LC_SEGMENT_64 command is truncated")
                 segname = _cstr16(self.data, off + 8)
                 vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<4Q", self.data, off + 24)
                 nsects = struct.unpack_from("<I", self.data, off + 64)[0]
+                if nsects > 100_000 or 72 + nsects * 80 > cmdsize:
+                    raise Il2CppError("LC_SEGMENT_64 section table is malformed")
                 self.segments.append((segname, vmaddr, vmsize, fileoff, filesize))
                 for i in range(nsects):
                     s = off + 72 + i * 80
@@ -169,6 +184,8 @@ class MachOImage:
                         Section(_cstr16(self.data, s + 16), _cstr16(self.data, s), addr, size, offset, flags)
                     )
             elif cmd == _LC_FUNCTION_STARTS:
+                if cmdsize < 16:
+                    raise Il2CppError("LC_FUNCTION_STARTS command is truncated")
                 function_starts_cmd = struct.unpack_from("<2I", self.data, off + 8)
             off += cmdsize
         self.base = next((vm for name, vm, _, _, _ in self.segments if name == "__TEXT"), 0)
@@ -188,6 +205,9 @@ class MachOImage:
         off = self.offset_of(addr)
         if off is None:
             raise Il2CppError(f"address {addr:#x} is not file-backed")
+        size = struct.calcsize(fmt)
+        if off + size > len(self.data):
+            raise Il2CppError(f"address {addr:#x} is outside the file")
         return struct.unpack_from(fmt, self.data, off)
 
     def u32(self, addr: int) -> int:
@@ -223,17 +243,33 @@ class MachOImage:
 
 
 def _arm64_slice(data: bytes) -> bytes:
+    if len(data) < 4:
+        raise Il2CppError("Mach-O file is truncated")
     magic = struct.unpack_from(">I", data, 0)[0]
     if magic not in (0xCAFEBABE, 0xCAFEBABF):
         return data
+    if len(data) < 8:
+        raise Il2CppError("universal binary header is truncated")
     nfat = struct.unpack_from(">I", data, 4)[0]
+    if nfat > 1000:
+        raise Il2CppError("universal binary has an invalid architecture count")
+    candidates: list[tuple[int, int, int]] = []
     for i in range(nfat):
         if magic == 0xCAFEBABE:
-            cputype, _, offset, size, _ = struct.unpack_from(">5I", data, 8 + i * 20)
+            if 8 + (i + 1) * 20 > len(data):
+                raise Il2CppError("universal binary architecture table is truncated")
+            cputype, cpusubtype, offset, size, _ = struct.unpack_from(">5I", data, 8 + i * 20)
         else:
-            cputype, _, offset, size, _, _ = struct.unpack_from(">2I2Q2I", data, 8 + i * 32)
-        if cputype == _CPU_TYPE_ARM64:
+            if 8 + (i + 1) * 32 > len(data):
+                raise Il2CppError("universal binary architecture table is truncated")
+            cputype, cpusubtype, offset, size, _, _ = struct.unpack_from(">2I2Q2I", data, 8 + i * 32)
+        if cputype == _CPU_TYPE_ARM64 and offset + size <= len(data):
+            candidates.append((cpusubtype & 0x00FFFFFF, offset, size))
+    for subtype, offset, size in candidates:
+        if subtype != 2:  # prefer plain arm64 over arm64e
             return data[offset : offset + size]
+    for _subtype, offset, size in candidates:
+        return data[offset : offset + size]
     raise Il2CppError("universal binary has no arm64 slice")
 
 
@@ -244,12 +280,16 @@ def _cstr16(data: bytes, off: int) -> str:
 def decode_function_starts(data: bytes, dataoff: int, datasize: int, base: int) -> list[int]:
     """Decode LC_FUNCTION_STARTS: ULEB128 deltas, the first relative to the
     __TEXT segment start, terminated by a zero delta."""
+    if dataoff < 0 or datasize < 0 or dataoff + datasize > len(data):
+        raise Il2CppError("LC_FUNCTION_STARTS range is outside the file")
     starts: list[int] = []
     addr = base
     i, end = dataoff, dataoff + datasize
     while i < end:
         value = shift = 0
         while True:
+            if i >= end or shift > 63:
+                raise Il2CppError("LC_FUNCTION_STARTS contains an invalid ULEB128 value")
             byte = data[i]
             i += 1
             value |= (byte & 0x7F) << shift
@@ -307,40 +347,57 @@ class Metadata:
         self.data = data
         pairs = struct.unpack_from(f"<{2 * len(_SECTIONS)}i", data, 8)
         self._sections = {name: (pairs[2 * i], pairs[2 * i + 1]) for i, name in enumerate(_SECTIONS)}
+        for name, (off, length) in self._sections.items():
+            if off < 0 or length < 0 or off + length > len(data):
+                raise Il2CppError(f"metadata section {name} is outside the file")
         for name, size in _STRUCT_SIZES.items():
-            off, length = self._sections[name]
-            if off < 0 or length < 0 or off + length > len(data) or length % size:
+            _off, length = self._sections[name]
+            if length % size:
                 raise Il2CppError(f"metadata section {name} does not match the v{version} layout")
 
         lit_off, lit_size = self._sections["string_literals"]
-        data_off = self._sections["string_literal_data"][0]
-        self.string_literals = [
-            data[data_off + index : data_off + index + length].decode("utf-8", "replace")
-            for length, index in struct.iter_unpack("<Ii", data[lit_off : lit_off + lit_size])
-        ]
+        data_off, literal_data_size = self._sections["string_literal_data"]
+        literals: list[str] = []
+        literal_records = struct.iter_unpack(_SECTION_FORMATS["string_literals"], data[lit_off : lit_off + lit_size])
+        for length, index in literal_records:
+            if index > literal_data_size or length > literal_data_size - index:
+                raise Il2CppError("string literal points outside string_literal_data")
+            literals.append(data[data_off + index : data_off + index + length].decode("utf-8", "replace"))
+        self.string_literals = literals
         self.type_definitions = [
-            TypeDefinition(self.string(f[0]), self.string(f[1]), f[3], f[8])
-            for f in self._records("type_definitions", "<16i8H2I")
+            TypeDefinition(self.string(f[0]), self.string(f[1]), f[3], f[8]) for f in self._records("type_definitions")
         ]
-        self.methods = [MethodDefinition(self.string(f[0]), f[1], f[6]) for f in self._records("methods", "<7i4H")]
-        self.images = [ImageDefinition(self.string(f[0]), f[2], f[3]) for f in self._records("images", "<10i")]
-        self.field_refs = list(self._records("field_refs", "<2i"))
-        self.field_names = [self.string(f[0]) for f in self._records("fields", "<3i")]
-        self.generic_parameter_names = [self.string(f[1]) for f in self._records("generic_parameters", "<2i2h2H")]
+        self.methods = [MethodDefinition(self.string(f[0]), f[1], f[6]) for f in self._records("methods")]
+        self.images = [ImageDefinition(self.string(f[0]), f[2], f[3]) for f in self._records("images")]
+        self.field_refs = list(self._records("field_refs"))
+        self.field_names = [self.string(f[0]) for f in self._records("fields")]
+        self.generic_parameter_names = [self.string(f[1]) for f in self._records("generic_parameters")]
+        if any(
+            img.type_start < 0 or img.type_count < 0 or img.type_start + img.type_count > len(self.type_definitions)
+            for img in self.images
+        ):
+            raise Il2CppError("metadata image type range is out of bounds")
         if sum(i.type_count for i in self.images) != len(self.type_definitions):
             raise Il2CppError("metadata images do not cover the type definitions (unsupported layout)")
         self._image_starts = sorted((img.type_start, n) for n, img in enumerate(self.images))
 
-    def _records(self, name: str, fmt: str) -> Iterator[tuple[int, ...]]:
+    def _records(self, name: str) -> Iterator[tuple[int, ...]]:
         off, length = self._sections[name]
-        return struct.iter_unpack(fmt, self.data[off : off + length])
+        return struct.iter_unpack(_SECTION_FORMATS[name], self.data[off : off + length])
 
     def string(self, index: int) -> str:
-        off = self._sections["strings"][0] + index
-        end = self.data.find(b"\0", off)
+        strings_off, strings_size = self._sections["strings"]
+        if index < 0 or index >= strings_size:
+            raise Il2CppError(f"metadata string index {index} is out of range")
+        off = strings_off + index
+        end = self.data.find(b"\0", off, strings_off + strings_size)
+        if end < 0:
+            raise Il2CppError(f"metadata string at index {index} is not null-terminated")
         return self.data[off:end].decode("utf-8", "replace")
 
     def image_of_type(self, type_index: int) -> ImageDefinition | None:
+        if not 0 <= type_index < len(self.type_definitions):
+            return None
         pos = bisect.bisect_right(self._image_starts, (type_index, len(self.images))) - 1
         if pos < 0:
             return None
@@ -536,14 +593,23 @@ def build_index(binary_path: Path, metadata_path: Path) -> Il2CppIndex:
     # index in CodeRegistration.genericMethodPointers (16-byte entries).
     generic_count = image.u32(code_registration + 16)
     generic_pointers = image.pointer(code_registration + 24)
+    if registration.generic_method_table_count > 10_000_000:
+        raise Il2CppError("generic method table is implausibly large")
     for i in range(registration.generic_method_table_count):
+        if not image.is_mapped(registration.generic_method_table + 16 * i):
+            break
         spec_index, pointer_index, _, _ = image.unpack("<4i", registration.generic_method_table + 16 * i)
         if not (0 <= spec_index < registration.method_specs_count and 0 <= pointer_index < generic_count):
+            continue
+        if not image.is_mapped(generic_pointers + 8 * pointer_index):
             continue
         address = image.pointer(generic_pointers + 8 * pointer_index)
         if not address or address in method_names:
             continue
-        method_names[address] = names.method_spec(spec_index)
+        try:
+            method_names[address] = names.method_spec(spec_index)
+        except (Il2CppError, IndexError, struct.error):
+            continue
 
     starts = sorted(set(image.function_starts) | set(method_names))
     slots = _usage_slots(image, metadata, registration)
@@ -572,36 +638,49 @@ class _Namer:
         self.registration = registration
         self._type_names: dict[int, str] = {}
 
-    def type_name(self, index: int) -> str:
+    def type_name(self, index: int, depth: int = 0) -> str:
+        if not 0 <= index < len(self.metadata.type_definitions):
+            return f"type#{index}"
         cached = self._type_names.get(index)
         if cached is not None:
             return cached
         td = self.metadata.type_definitions[index]
         name = td.name
-        if td.declaring_type_index >= 0:
+        if depth < 32 and td.declaring_type_index >= 0:
             outer = self._typedef_of_type(td.declaring_type_index)
             if outer is not None and outer != index:
-                name = f"{self.type_name(outer)}.{name}"
+                name = f"{self.type_name(outer, depth + 1)}.{name}"
         self._type_names[index] = name
         return name
 
     def _type_pointer(self, type_index: int) -> int | None:
         if not 0 <= type_index < self.registration.types_count:
             return None
-        return self.image.pointer(self.registration.types + 8 * type_index)
+        if not self.image.is_mapped(self.registration.types + 8 * type_index):
+            return None
+        try:
+            return self.image.pointer(self.registration.types + 8 * type_index)
+        except Il2CppError:
+            return None
 
     def _typedef_of_type(self, type_index: int) -> int | None:
         ptr = self._type_pointer(type_index)
         if not ptr:
             return None
-        data, bits = self.image.u64(ptr), self.image.u32(ptr + 8)
+        try:
+            data, bits = self.image.u64(ptr), self.image.u32(ptr + 8)
+        except Il2CppError:
+            return None
         kind = (bits >> 16) & 0xFF
         if kind in (0x11, 0x12):
             return data & 0xFFFFFFFF
         if kind == 0x15:  # generic instance: Il2CppGenericClass.type
-            inner = self.image.pointer(self.image.decode_pointer(data))
-            inner_kind = (self.image.u32(inner + 8) >> 16) & 0xFF
-            return self.image.u64(inner) & 0xFFFFFFFF if inner_kind in (0x11, 0x12) else None
+            try:
+                inner = self.image.pointer(self.image.decode_pointer(data))
+                inner_kind = (self.image.u32(inner + 8) >> 16) & 0xFF
+                return self.image.u64(inner) & 0xFFFFFFFF if inner_kind in (0x11, 0x12) else None
+            except Il2CppError:
+                return None
         return None
 
     def il2cpp_type(self, ptr: int, depth: int = 0) -> str:
@@ -638,17 +717,29 @@ class _Namer:
         return "<" + ", ".join(args) + ">"
 
     def method_def(self, index: int) -> str:
+        if not 0 <= index < len(self.metadata.methods):
+            raise Il2CppError(f"method index {index} is out of range")
         method = self.metadata.methods[index]
         return f"{self.type_name(method.declaring_type)}.{method.name}"
 
     def method_spec(self, index: int) -> str:
         reg = self.registration
+        if not 0 <= index < reg.method_specs_count or not self.image.is_mapped(reg.method_specs + 12 * index):
+            raise Il2CppError(f"method spec {index} is out of range")
         method_index, class_inst, method_inst = self.image.unpack("<3i", reg.method_specs + 12 * index)
+        if not 0 <= method_index < len(self.metadata.methods):
+            raise Il2CppError(f"method spec {index} names an invalid method")
         method = self.metadata.methods[method_index]
         owner = self.type_name(method.declaring_type)
         if class_inst >= 0:
+            if not self.image.is_mapped(reg.generic_insts + 8 * class_inst):
+                raise Il2CppError(f"method spec {index} names an invalid class generic instance")
             owner += self.generic_inst(self.image.pointer(reg.generic_insts + 8 * class_inst))
-        suffix = self.generic_inst(self.image.pointer(reg.generic_insts + 8 * method_inst)) if method_inst >= 0 else ""
+        suffix = ""
+        if method_inst >= 0:
+            if not self.image.is_mapped(reg.generic_insts + 8 * method_inst):
+                raise Il2CppError(f"method spec {index} names an invalid method generic instance")
+            suffix = self.generic_inst(self.image.pointer(reg.generic_insts + 8 * method_inst))
         return f"{owner}.{method.name}{suffix}"
 
     def field_ref(self, index: int) -> str:
@@ -701,7 +792,10 @@ def _usage_slots(
     }
     slots: dict[int, tuple[int, int]] = {}
     for section in image.data_sections():
-        blob = image.data[section.offset : section.offset + (section.size & ~7)]
+        if section.offset >= len(image.data):
+            continue
+        raw = image.data[section.offset : section.offset + section.size]
+        blob = raw[: len(raw) & ~7]
         for i, (value,) in enumerate(struct.iter_unpack("<Q", blob)):
             decoded = decode_usage_token(value)
             if decoded and decoded[1] < limits[decoded[0]]:
@@ -726,7 +820,10 @@ def _scan_code(
     functions: dict[int, FunctionXrefs] = {}
 
     for section in sections:
-        words = struct.unpack_from(f"<{section.size // 4}I", image.data, section.offset)
+        if section.offset >= len(image.data):
+            continue
+        available = min(section.size, len(image.data) - section.offset)
+        words = struct.unpack_from(f"<{available // 4}I", image.data, section.offset)
         pos = bisect.bisect_right(starts, section.addr) - 1
         current = starts[pos] if pos >= 0 else section.addr
         next_start = starts[pos + 1] if pos + 1 < len(starts) else 1 << 64
@@ -822,22 +919,37 @@ def index_for_app(app_root: Path, main_executable: str) -> Il2CppIndex:
                 for chunk in iter(lambda: f.read(1 << 22), b""):
                     digest.update(chunk)
         entry = cache_directory() / f"v{_CACHE_FORMAT}-{digest.hexdigest()}.pickle"
-        with contextlib.suppress(OSError, pickle.UnpicklingError, AttributeError, EOFError, ValueError):
+        try:
             with open(entry, "rb") as f:
-                cached: Il2CppIndex = pickle.load(f)
-            entry.touch()
+                cached = pickle.load(f)
+        except Exception:  # noqa: BLE001 -- a broken/incompatible cache must never break a command
+            cached = None
+        if cached is not None and all(
+            hasattr(cached, attr)
+            for attr in ("binary", "metadata_version", "method_names", "function_starts", "functions")
+        ):
+            with contextlib.suppress(OSError):
+                entry.touch()
             return cached
     index = build_index(binary, metadata)
     if entry is not None:
-        with contextlib.suppress(OSError, pickle.PicklingError):
-            entry.parent.mkdir(parents=True, exist_ok=True)
+        tmp: Path | None = None
+        try:
+            entry.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             tmp = entry.with_suffix(".pickle.tmp")
             with open(tmp, "wb") as f:
                 pickle.dump(index, f, protocol=pickle.HIGHEST_PROTOCOL)
             tmp.replace(entry)
+            tmp = None
             stale = sorted(entry.parent.glob("*.pickle"), key=lambda p: p.stat().st_mtime)
             for path in stale[:-_CACHE_MAX_ENTRIES]:
                 path.unlink(missing_ok=True)
+        except (OSError, pickle.PicklingError, TypeError, AttributeError):
+            pass
+        finally:
+            if tmp is not None:
+                with contextlib.suppress(OSError):
+                    tmp.unlink(missing_ok=True)
     return index
 
 

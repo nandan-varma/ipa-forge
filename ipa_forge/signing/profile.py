@@ -9,6 +9,7 @@ time, per TN3125's model of profile/cert/entitlement as a compatibility set.
 from __future__ import annotations
 
 import datetime
+import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,19 @@ from ipa_forge.signing.backend import decode_provisioning_profile
 
 class ProfileError(Exception):
     pass
+
+
+def bundle_id_matches(pattern: str, bundle_id: str) -> bool:
+    """Whether a profile's app-id pattern authorizes bundle_id.
+
+    Apple wildcard App IDs are either a bare `*` or a trailing-`*` prefix
+    such as `com.example.*`; exact patterns match only themselves.
+    """
+    if pattern == "*":
+        return True
+    if pattern.endswith("*") and "*" not in pattern[:-1]:
+        return bundle_id.startswith(pattern[:-1])
+    return pattern == bundle_id
 
 
 @dataclass
@@ -40,8 +54,8 @@ class ProvisioningProfile:
 
     @property
     def bundle_id_pattern(self) -> str:
-        """The bundle id (or wildcard `*`) this profile authorizes, with the
-        team-id prefix stripped from `application-identifier`."""
+        """The bundle id (or wildcard pattern) this profile authorizes, with
+        the team-id prefix stripped from `application-identifier`."""
         prefix = f"{self.team_identifier}."
         if self.application_identifier.startswith(prefix):
             return self.application_identifier[len(prefix) :]
@@ -50,18 +64,39 @@ class ProvisioningProfile:
 
 def parse_provisioning_profile(path: Path) -> ProvisioningProfile:
     raw = decode_provisioning_profile(path)
+    if not isinstance(raw, dict):
+        raise ProfileError(f"provisioning profile {path} did not decode to a dictionary")
     try:
+        uuid = raw["UUID"]
+        name = raw["Name"]
+        team_ids = raw["TeamIdentifier"]
+        entitlements = raw["Entitlements"]
+        expiration = raw["ExpirationDate"]
+        app_id = entitlements["application-identifier"]
+        devices = raw.get("ProvisionedDevices", [])
+        if not isinstance(uuid, str) or not isinstance(name, str):
+            raise ProfileError(f"provisioning profile {path} has invalid UUID/Name")
+        if not isinstance(team_ids, list) or not team_ids or not isinstance(team_ids[0], str):
+            raise ProfileError(f"provisioning profile {path} has an invalid TeamIdentifier")
+        if not isinstance(entitlements, dict) or not isinstance(app_id, str):
+            raise ProfileError(f"provisioning profile {path} has invalid Entitlements")
+        if not isinstance(expiration, datetime.datetime):
+            raise ProfileError(f"provisioning profile {path} has an invalid ExpirationDate")
+        if not isinstance(devices, list) or not all(isinstance(d, str) for d in devices):
+            raise ProfileError(f"provisioning profile {path} has an invalid ProvisionedDevices field")
         return ProvisioningProfile(
-            uuid=raw["UUID"],
-            name=raw["Name"],
-            team_identifier=raw["TeamIdentifier"][0],
-            application_identifier=raw["Entitlements"]["application-identifier"],
-            expiration_date=raw["ExpirationDate"],
-            entitlements=raw["Entitlements"],
-            provisioned_devices=raw.get("ProvisionedDevices", []),
+            uuid=uuid,
+            name=name,
+            team_identifier=team_ids[0],
+            application_identifier=app_id,
+            expiration_date=expiration,
+            entitlements=entitlements,
+            provisioned_devices=devices,
             raw=raw,
         )
-    except (KeyError, IndexError) as e:
+    except KeyError as e:
+        raise ProfileError(f"provisioning profile {path} is missing required field {e}") from e
+    except IndexError as e:
         raise ProfileError(f"provisioning profile {path} is missing required field {e}") from e
 
 
@@ -71,8 +106,21 @@ def validate_profile(profile: ProvisioningProfile, bundle_id: str) -> None:
             f"provisioning profile '{profile.name}' ({profile.uuid}) expired on {profile.expiration_date}"
         )
     pattern = profile.bundle_id_pattern
-    if pattern != "*" and pattern != bundle_id:
+    if not bundle_id_matches(pattern, bundle_id):
         raise ProfileError(f"provisioning profile '{profile.name}' authorizes '{pattern}', not '{bundle_id}'")
+
+
+def validate_identity_matches_profile(profile: ProvisioningProfile, identity_sha1: str) -> None:
+    """When the profile lists DeveloperCertificates, the selected signing
+    identity must be one of them."""
+    certs = profile.raw.get("DeveloperCertificates")
+    if not isinstance(certs, list) or not certs:
+        return
+    hashes = {hashlib.sha1(cert).hexdigest().upper() for cert in certs if isinstance(cert, (bytes, bytearray))}
+    if hashes and identity_sha1.upper() not in hashes:
+        raise ProfileError(
+            f"signing identity {identity_sha1} is not one of the certificates authorized by profile '{profile.name}'"
+        )
 
 
 @dataclass
@@ -96,9 +144,16 @@ class ProfilePool:
         if exact:
             return exact[0]
 
-        wildcard = [e for e in self.entries if e[0].bundle_id_pattern == "*"]
+        wildcard = [
+            e
+            for e in self.entries
+            if "*" in e[0].bundle_id_pattern and bundle_id_matches(e[0].bundle_id_pattern, bundle_id)
+        ]
         if len(wildcard) > 1:
-            raise ProfileError("multiple supplied wildcard profiles: " + ", ".join(sorted(e[0].name for e in wildcard)))
+            raise ProfileError(
+                f"multiple supplied wildcard profiles authorize '{bundle_id}': "
+                + ", ".join(sorted(e[0].name for e in wildcard))
+            )
         if wildcard:
             return wildcard[0]
 

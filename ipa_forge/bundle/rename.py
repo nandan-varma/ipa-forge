@@ -39,7 +39,8 @@ def rename_bundle_ids(app_root: Path, old: str, new: str) -> list[Path]:
         for key in ("CFBundleIdentifier", "WKCompanionAppBundleIdentifier"):
             if key in data:
                 data[key] = _reprefix(data[key], old, new)
-        attrs = data.get("NSExtension", {}).get("NSExtensionAttributes", {})
+        extension = data.get("NSExtension")
+        attrs = extension.get("NSExtensionAttributes") if isinstance(extension, dict) else None
         if isinstance(attrs, dict) and "WKAppBundleIdentifier" in attrs:
             attrs["WKAppBundleIdentifier"] = _reprefix(attrs["WKAppBundleIdentifier"], old, new)
         if repr(data) != before:

@@ -58,7 +58,13 @@ def decode_provisioning_profile(path: Path) -> dict[str, Any]:
         raise SigningBackendError(
             f"failed to decode provisioning profile {path}: {result.stderr.decode(errors='replace')}"
         )
-    return plistlib.loads(result.stdout)
+    try:
+        decoded = plistlib.loads(result.stdout)
+    except (plistlib.InvalidFileException, ValueError, Exception) as e:  # noqa: BLE001
+        raise SigningBackendError(f"provisioning profile {path} is not a valid plist: {e}") from e
+    if not isinstance(decoded, dict):
+        raise SigningBackendError(f"provisioning profile {path} did not decode to a plist dictionary")
+    return decoded
 
 
 def codesign_sign(target: Path, identity: str, entitlements_plist: Path) -> None:
@@ -108,4 +114,10 @@ def codesign_dump_entitlements(target: Path) -> dict[str, Any]:
         raise SigningBackendError(f"failed to dump entitlements for {target}: {stderr}")
     if not result.stdout.strip():
         return {}
-    return plistlib.loads(result.stdout)
+    try:
+        entitlements = plistlib.loads(result.stdout)
+    except (plistlib.InvalidFileException, ValueError) as e:
+        raise SigningBackendError(f"failed to parse entitlements for {target}: {e}") from e
+    if not isinstance(entitlements, dict):
+        raise SigningBackendError(f"entitlements for {target} are not a plist dictionary")
+    return entitlements

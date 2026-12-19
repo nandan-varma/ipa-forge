@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import json
 import re as _re
+import struct
+import subprocess
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import typer
 
@@ -33,6 +35,11 @@ from ipa_forge.machO.detect import bundle_executable_paths
 from ipa_forge.machO.objc import analyze_bundle
 
 app = typer.Typer(help="General-purpose IPA reverse engineering: class-dump, strings, symbols, security, diff, IL2CPP.")
+
+
+def _clean_error(e: Exception) -> NoReturn:
+    typer.secho(f"error: {' '.join(str(e).splitlines())}", fg=typer.colors.RED, err=True)
+    raise typer.Exit(code=1) from None
 
 
 @app.command("il2cpp")
@@ -84,7 +91,16 @@ def analysis_il2cpp(
                 }
                 for a, c in index.callers(targets)[:limit]
             ]
-    except (Il2CppError, ValueError, _re.error) as e:
+    except (
+        Il2CppError,
+        ValueError,
+        OSError,
+        KeyError,
+        IndexError,
+        struct.error,
+        subprocess.CalledProcessError,
+        _re.error,
+    ) as e:
         typer.secho(f"error: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from None
     if json_output:
@@ -110,18 +126,26 @@ def _select_binary(bundle: AppBundle, binary: str | None) -> Path:
     the given substring."""
     if binary is None:
         return bundle.root / bundle.main_executable_name
-    matches = [p for p in bundle_executable_paths(bundle) if binary in str(p)]
+    relative_by_path: dict[Path, str] = {
+        bundle.root / bundle.main_executable_name: str(Path("Payload") / bundle.root.name / bundle.main_executable_name)
+    }
+    for target in bundle.executables:
+        if target.kind != "main":
+            relative_by_path[target.path] = target.bundle_relative
+    paths = bundle_executable_paths(bundle)
+    labeled = [(p, relative_by_path.get(p, p.name)) for p in paths]
+    matches = [(p, rel) for p, rel in labeled if binary in rel]
     if not matches:
         typer.secho(f"error: no executable matching '{binary}' found in the bundle", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
     if len(matches) > 1:
         typer.secho(
-            f"error: '{binary}' matches multiple executables: {[str(p) for p in matches]} -- be more specific",
+            f"error: '{binary}' matches multiple executables: {[rel for _, rel in matches]} -- be more specific",
             fg=typer.colors.RED,
             err=True,
         )
         raise typer.Exit(code=1)
-    return matches[0]
+    return matches[0][0]
 
 
 @app.command("classdump")
@@ -147,8 +171,11 @@ def analysis_classdump(
     categories are omitted in that case)."""
     with tempfile.TemporaryDirectory(prefix="ipa_forge_analysis_") as tmp:
         app_path = extract_or_use(ipa, app_dir, Path(tmp))
-        bundle = load_bundle(app_path)
-        analysis = analyze_bundle(bundle)
+        try:
+            bundle = load_bundle(app_path)
+            analysis = analyze_bundle(bundle)
+        except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as e:
+            _clean_error(e)
 
     if class_name and class_name not in analysis.classes and not json_output:
         typer.secho(f"class '{class_name}' not found", fg=typer.colors.YELLOW)
@@ -179,7 +206,10 @@ def analysis_classdump(
 
     empty = not analysis.classes if names_only else not (analysis.classes or analysis.protocols or analysis.categories)
     if output:
-        output.write_text(text + "\n")
+        try:
+            output.write_text(text + "\n")
+        except OSError as e:
+            _clean_error(e)
         typer.echo(f"wrote {output}")
     else:
         typer.echo(text)
@@ -205,13 +235,19 @@ def analysis_strings(
     came from. Pipe to grep for anything not covered by --search."""
     with tempfile.TemporaryDirectory(prefix="ipa_forge_analysis_") as tmp:
         app_path = extract_or_use(ipa, app_dir, Path(tmp))
-        bundle = load_bundle(app_path)
-        found = strings_in_bundle(bundle, min_len=min_len)
+        try:
+            bundle = load_bundle(app_path)
+            found = strings_in_bundle(bundle, min_len=min_len)
+        except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as e:
+            _clean_error(e)
 
     if binary:
-        found = [s for s in found if binary in s.binary]
+        found = [s for s in found if binary in s.binary or binary in s.bundle_relative]
     if search:
-        pat = _re.compile(search)
+        try:
+            pat = _re.compile(search)
+        except _re.error as e:
+            _clean_error(ValueError(f"invalid regex: {e}"))
         found = [s for s in found if pat.search(s.value)]
 
     for s in found:
@@ -235,13 +271,14 @@ def analysis_symbols(
     executable in the bundle (`otool -L` + `nm`, structured)."""
     with tempfile.TemporaryDirectory(prefix="ipa_forge_analysis_") as tmp:
         app_path = extract_or_use(ipa, app_dir, Path(tmp))
-        bundle = load_bundle(app_path)
-        target = _select_binary(bundle, binary)
         try:
+            bundle = load_bundle(app_path)
+            target = _select_binary(bundle, binary)
             result = analyze_symbols(target, arch)
         except (AmbiguousArchError, ArchNotFoundError, NotMachOError) as e:
-            typer.secho(f"error: {e}", fg=typer.colors.RED, err=True)
-            raise typer.Exit(code=1) from None
+            _clean_error(e)
+        except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as e:
+            _clean_error(e)
 
     typer.echo(f"{result.binary} ({result.arch})")
     typer.echo(f"linked libraries ({len(result.linked_libraries)}):")
@@ -271,13 +308,14 @@ def analysis_security(
     protector, an ARC heuristic, min-OS, and platform for one executable."""
     with tempfile.TemporaryDirectory(prefix="ipa_forge_analysis_") as tmp:
         app_path = extract_or_use(ipa, app_dir, Path(tmp))
-        bundle = load_bundle(app_path)
-        target = _select_binary(bundle, binary)
         try:
+            bundle = load_bundle(app_path)
+            target = _select_binary(bundle, binary)
             posture = analyze_security(target, arch)
         except (AmbiguousArchError, ArchNotFoundError, NotMachOError) as e:
-            typer.secho(f"error: {e}", fg=typer.colors.RED, err=True)
-            raise typer.Exit(code=1) from None
+            _clean_error(e)
+        except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as e:
+            _clean_error(e)
 
     typer.echo(render_security_posture(posture))
 
@@ -306,17 +344,19 @@ def analysis_diff(
         try:
             old_path = resolve_app_path(old_ipa, old_app_dir, Path(tmp) / "old")
             new_path = resolve_app_path(new_ipa, new_app_dir, Path(tmp) / "new")
-        except ValueError as e:
-            typer.secho(f"error: {e}", fg=typer.colors.RED, err=True)
-            raise typer.Exit(code=1) from None
-        bundle_old = load_bundle(old_path)
-        bundle_new = load_bundle(new_path)
-        diff = diff_analyses(
-            analyze_bundle(bundle_old),
-            analyze_bundle(bundle_new),
-            bundle_old.info_plist,
-            bundle_new.info_plist,
-        )
+        except (ValueError, OSError, subprocess.CalledProcessError) as e:
+            _clean_error(e)
+        try:
+            bundle_old = load_bundle(old_path)
+            bundle_new = load_bundle(new_path)
+            diff = diff_analyses(
+                analyze_bundle(bundle_old),
+                analyze_bundle(bundle_new),
+                bundle_old.info_plist,
+                bundle_new.info_plist,
+            )
+        except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as e:
+            _clean_error(e)
 
     typer.echo(f"{bundle_old.bundle_id} {bundle_old.version} -> {bundle_new.version}")
     typer.echo(render_diff(diff))

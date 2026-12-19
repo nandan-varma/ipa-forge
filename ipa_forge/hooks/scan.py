@@ -89,10 +89,64 @@ def parse_block_literal(text: str, pos: int) -> tuple[str | None, list[str]] | N
     return ret, _split_top_level(text[paren + 1 : j])
 
 
+_SOURCE_SUFFIXES = {".m", ".mm", ".x", ".xm", ".h", ".hh", ".hpp"}
+
+
+def _strip_comments(text: str) -> str:
+    """Remove // and /* */ comments while preserving string/char literals
+    (scanner patterns intentionally inspect class-name string literals)."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    state = "code"
+    quote = ""
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if state == "code":
+            if ch == "/" and nxt == "/":
+                state = "line_comment"
+                i += 2
+                continue
+            if ch == "/" and nxt == "*":
+                state = "block_comment"
+                i += 2
+                continue
+            if ch in ('"', "'"):
+                state = "string"
+                quote = ch
+            out.append(ch)
+            i += 1
+        elif state == "line_comment":
+            if ch == "\n":
+                state = "code"
+                out.append(ch)
+            i += 1
+        elif state == "block_comment":
+            if ch == "*" and nxt == "/":
+                state = "code"
+                i += 2
+                continue
+            if ch == "\n":
+                out.append(ch)
+            i += 1
+        else:  # string literal
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                state = "code"
+            i += 1
+    return "".join(out)
+
+
 def scan_hook_sources(dylib_src: Path) -> list[HookDecl]:
-    """Scan ``*.m`` files under ``dylib_src`` and return hook declarations."""
+    """Scan Objective-C / Objective-C++ sources under ``dylib_src`` recursively
+    and return hook declarations."""
     decls: list[HookDecl] = []
-    sources = {f: f.read_text(errors="replace") for f in sorted(dylib_src.glob("*.m"))}
+    files = sorted(p for p in dylib_src.rglob("*") if p.is_file() and p.suffix in _SOURCE_SUFFIXES)
+    sources = {f: _strip_comments(f.read_text(errors="replace")) for f in files}
     # resolver helpers are collected across every file: a shared resolver is
     # typically defined once (declared in a header) and used everywhere
     resolvers = {"NSClassFromString"}
@@ -132,12 +186,14 @@ def scan_hook_sources(dylib_src: Path) -> list[HookDecl]:
                 )
             )
 
-    # de-duplicate, keep first-seen order
-    seen: set[tuple[str, str]] = set()
+    # de-duplicate, keep first-seen order (instance and class methods with
+    # the same selector are distinct hooks)
+    seen: set[tuple[str, str, str]] = set()
     unique: list[HookDecl] = []
     for d in decls:
-        if (d.class_name, d.selector) in seen:
+        key = (d.class_name, d.selector, d.kind)
+        if key in seen:
             continue
-        seen.add((d.class_name, d.selector))
+        seen.add(key)
         unique.append(d)
     return unique

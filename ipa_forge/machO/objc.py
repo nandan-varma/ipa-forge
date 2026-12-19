@@ -134,9 +134,13 @@ def analyze_macho(path: Path, *, use_cache: bool = True) -> MachOAnalysis:
     with tempfile.TemporaryDirectory(prefix="ipa_forge_hooks_") as tmp:
         info = _run("lipo", "-info", str(path))
         bin_path = path
-        if "are:" in info and "arm64" in info:
-            bin_path = Path(tmp) / f"{path.name}.arm64"
-            _run("lipo", "-thin", "arm64", str(path), "-output", str(bin_path))
+        if "are:" in info:
+            arches = info.split("are:", 1)[1].split()
+            if "arm64" in arches:
+                bin_path = Path(tmp) / f"{path.name}.arm64"
+                _run("lipo", "-thin", "arm64", str(path), "-output", str(bin_path))
+            elif "arm64e" in arches:
+                raise ValueError(f"{path} has only an arm64e slice, which the Objective-C parser does not support")
         analysis = _analyze_thin(bin_path, original=path)
 
     if use_cache:
@@ -181,15 +185,18 @@ def analyze_bundle(bundle: AppBundle, *, use_cache: bool = True) -> MachOAnalysi
 def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
     otool = _run("otool", "-l", str(bin_path))
 
-    sections: dict[str, tuple[int, int, int]] = {}
+    sections: dict[tuple[str, str], tuple[int, int, int]] = {}
     cur: str | None = None
+    cur_seg = ""
     addr = size = off = 0
     seg_bases: list[int] = []
     for line in otool.splitlines():
         s = line.strip()
         if s.startswith("vmaddr 0x") and "segment" not in s:
             seg_bases.append(int(s.split()[1], 16))
-        if s.startswith("sectname "):
+        if s.startswith("segname "):
+            cur_seg = s.split()[1]
+        elif s.startswith("sectname "):
             cur = s.split()[1]
         elif s.startswith("addr 0x") and cur:
             addr = int(s.split()[1], 16)
@@ -197,11 +204,17 @@ def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
             size = int(s.split()[1], 16)
         elif s.startswith("offset ") and cur:
             off = int(s.split()[1], 10)
-            sections[cur] = (addr, size, off)
+            sections[(cur_seg, cur)] = (addr, size, off)
             cur = None
     if not seg_bases:
         raise ValueError("no __TEXT segment found (not a Mach-O?)")
-    ib = min(b for b in seg_bases if b)
+    ib = min((b for b in seg_bases if b), default=0)
+
+    def section(name: str) -> tuple[int, int, int] | None:
+        for (_seg, sect), value in sections.items():
+            if sect == name:
+                return value
+        return None
 
     data = bin_path.read_bytes()
 
@@ -258,8 +271,9 @@ def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
         return val + ib
 
     classnames: set[str] = set()
-    if "__objc_classname" in sections:
-        _a, sz, o = sections["__objc_classname"]
+    classname_section = section("__objc_classname")
+    if classname_section is not None:
+        _a, sz, o = classname_section
         classnames.update(s.decode("utf-8", "replace") for s in data[o : o + sz].split(b"\x00") if s)
 
     # ---- pass 1: class table (name, superclass, ro ptr, metaclass ptr) ----
@@ -278,8 +292,9 @@ def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
         dp = resolve_ptr(rd64(cls_p + 32))
         return dp & ~0x7 if dp else dp
 
-    if "__objc_classlist" in sections:
-        _a, sz, o = sections["__objc_classlist"]
+    classlist_section = section("__objc_classlist")
+    if classlist_section is not None:
+        _a, sz, o = classlist_section
         for i in range(sz // 8):
             raw = struct.unpack_from("<Q", data, o + i * 8)[0]
             p = class_ptr(raw)
@@ -301,8 +316,9 @@ def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
 
     classes: dict[str, MachOClass] = {n: MachOClass(name=n) for n in ro_by_name}
 
-    if "__objc_classlist" in sections:
-        _a, sz, o = sections["__objc_classlist"]
+    classlist_section = section("__objc_classlist")
+    if classlist_section is not None:
+        _a, sz, o = classlist_section
         for i in range(sz // 8):
             raw = struct.unpack_from("<Q", data, o + i * 8)[0]
             p = class_ptr(raw)
@@ -355,7 +371,7 @@ def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
         entsize = eaf & 0xFFFF or eaf & 0x3FFFFF
         rel = bool(eaf & 0x80000000)
         count = struct.unpack_from("<I", data, eo + 4)[0]
-        if count > 5_000_000:
+        if entsize < 12 or count > 5_000_000:
             return {}
         methods: dict[str, str] = {}
         for i in range(count):
@@ -375,6 +391,8 @@ def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
                 types_off = struct.unpack_from("<i", data, eo_i + 4)[0]
                 types = cstr(e + 4 + types_off)
             elif not rel:
+                if eo_i + 16 > len(data):
+                    break
                 sel_ptr = resolve_ptr(rd64(e))
                 sel = cstr(sel_ptr) if sel_ptr else None
                 types_ptr = resolve_ptr(rd64(e + 8))
@@ -497,8 +515,9 @@ def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
 
     # ---- pass 3: selrefs (every selector the image references) ----
     selectors: set[str] = set()
-    if "__objc_selrefs" in sections:
-        _a, sz, o = sections["__objc_selrefs"]
+    selrefs_section = section("__objc_selrefs")
+    if selrefs_section is not None:
+        _a, sz, o = selrefs_section
         for i in range(sz // 8):
             raw = struct.unpack_from("<Q", data, o + i * 8)[0]
             sp = resolve_ptr(raw)
@@ -516,8 +535,9 @@ def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
     # swizzle) — the verifier uses methnames to distinguish that dead case from
     # a parser gap on a real method.
     methnames: set[str] = set()
-    if "__objc_methname" in sections:
-        _a, sz, o = sections["__objc_methname"]
+    methname_section = section("__objc_methname")
+    if methname_section is not None:
+        _a, sz, o = methname_section
         methnames.update(s.decode("utf-8", "replace") for s in data[o : o + sz].split(b"\x00") if s)
 
     # ---- pass 5: protocol table (__objc_protolist) ----
@@ -525,8 +545,9 @@ def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
     # instanceMethods@24, classMethods@32, optionalInstanceMethods@40,
     # optionalClassMethods@48.
     protocols: dict[str, MachOProtocol] = {}
-    if "__objc_protolist" in sections:
-        _a, sz, o = sections["__objc_protolist"]
+    protolist_section = section("__objc_protolist")
+    if protolist_section is not None:
+        _a, sz, o = protolist_section
         for i in range(sz // 8):
             raw = struct.unpack_from("<Q", data, o + i * 8)[0]
             pp = resolve_ptr(raw)
@@ -548,8 +569,9 @@ def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
     # category_t: name@0, cls(class_t*)@8, instanceMethods@16, classMethods@24,
     # protocols(protocol_list_t*)@32, instanceProperties@40.
     categories: list[MachOCategory] = []
-    if "__objc_catlist" in sections:
-        _a, sz, o = sections["__objc_catlist"]
+    catlist_section = section("__objc_catlist")
+    if catlist_section is not None:
+        _a, sz, o = catlist_section
         for i in range(sz // 8):
             raw = struct.unpack_from("<Q", data, o + i * 8)[0]
             cp = resolve_ptr(raw)
@@ -568,6 +590,9 @@ def _analyze_thin(bin_path: Path, original: Path) -> MachOAnalysis:
                     protocols=parse_protocol_names(rd64(cp + 32)),
                 )
             )
+
+    for category in categories:
+        selectors |= set(category.inst) | set(category.cls)
 
     return MachOAnalysis(
         classes=classes,

@@ -45,6 +45,7 @@ class Manifest:
     macho_modified: list[str] = field(default_factory=list)
     hook_report: list[dict[str, Any]] = field(default_factory=list)
     profile: ProfileManifestEntry | None = None
+    signing_profiles: list[dict[str, Any]] = field(default_factory=list)
     output_sha256: str | None = None
 
     @classmethod

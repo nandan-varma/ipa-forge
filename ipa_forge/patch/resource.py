@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ipa_forge.patch.base import PatchContext, PatchResult
-from ipa_forge.patch.paths import BundlePathError, resolve_bundle_path
+from ipa_forge.patch.paths import BundlePathError, resolve_bundle_path, resolve_bundle_path_for_removal
 
 
 @dataclass
@@ -107,14 +107,14 @@ class ResourceRemoveOp:
     path: str
 
     def _resolve(self, ctx: PatchContext) -> Path:
-        return resolve_bundle_path(ctx.bundle.root, self.path)
+        return resolve_bundle_path_for_removal(ctx.bundle.root, self.path)
 
     def dry_run(self, ctx: PatchContext) -> PatchResult:
         try:
             dest = self._resolve(ctx)
         except BundlePathError as e:
             return PatchResult(op_id=self.op_id, status="failed", message=str(e))
-        if not dest.exists():
+        if not dest.exists() and not dest.is_symlink():
             return PatchResult(op_id=self.op_id, status="failed", message=f"destination '{dest}' does not exist")
         return PatchResult(op_id=self.op_id, status="dry_run_ok")
 
@@ -124,10 +124,10 @@ class ResourceRemoveOp:
             return dry
         dest = self._resolve(ctx)
         try:
-            if dest.is_dir():
-                shutil.rmtree(dest)
-            else:
+            if dest.is_symlink() or not dest.is_dir():
                 dest.unlink()
+            else:
+                shutil.rmtree(dest)
         except OSError as e:
             return PatchResult(op_id=self.op_id, status="failed", message=f"failed to remove '{dest}': {e}")
         return PatchResult(

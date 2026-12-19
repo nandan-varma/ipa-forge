@@ -7,16 +7,17 @@ iteration."""
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import typer
 
-from ipa_forge.bundle.ipa import validate_and_extract as validated_extract  # noqa: F401
+from ipa_forge.bundle.ipa import validate_and_extract as validated_extract
 
 
 def resolve_app_path(ipa: Path | None, app_dir: Path | None, dest: Path) -> Path:
-    """Return the app bundle to analyze: the already-extracted ``app_dir``
-    when given, otherwise extract ``ipa`` into ``dest``.
+    """Return the app bundle to analyze: the already-extracted `app_dir`
+    when given, otherwise extract `ipa` into `dest`.
 
     Exactly one of the two inputs must be set — passing both is a mistake
     (the dir would silently take precedence over a fresh extract) and passing
@@ -25,6 +26,8 @@ def resolve_app_path(ipa: Path | None, app_dir: Path | None, dest: Path) -> Path
     if app_dir is not None and ipa is not None:
         raise ValueError("pass either --ipa or --app-dir, not both")
     if app_dir is not None:
+        if not app_dir.is_dir():
+            raise ValueError(f"--app-dir '{app_dir}' is not a directory")
         return app_dir
     if ipa is None:
         raise ValueError("--ipa is required when --app-dir is not given")
@@ -36,6 +39,6 @@ def extract_or_use(ipa: Path | None, app_dir: Path | None, tmp: Path) -> Path:
     single-line CLI error instead of a traceback."""
     try:
         return resolve_app_path(ipa, app_dir, tmp)
-    except ValueError as e:
+    except (ValueError, OSError, subprocess.CalledProcessError) as e:
         typer.secho(f"error: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from None

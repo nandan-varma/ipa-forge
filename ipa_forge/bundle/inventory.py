@@ -15,28 +15,63 @@ from ipa_forge.bundle.plist import read_plist
 from ipa_forge.machO.detect import is_macho_file
 
 _OWNING_BUNDLE_SUFFIX: dict[MachOKind, str] = {"appex": ".appex", "watch_app": ".app"}
+_BUNDLE_SUFFIXES = (".appex", ".app", ".framework")
 
 
-def _classify(rel: Path, main_executable_name: str) -> MachOKind:
+def _read_bundle_executable(bundle_dir: Path, cache: dict[Path, str | None]) -> str | None:
+    if bundle_dir in cache:
+        return cache[bundle_dir]
+    executable: str | None = None
+    try:
+        plist = read_plist(bundle_dir / "Info.plist")
+    except (OSError, ValueError):
+        plist = None
+    if isinstance(plist, dict):
+        value = plist.get("CFBundleExecutable")
+        if isinstance(value, str) and value:
+            executable = value
+    if executable is None:
+        for suffix in _BUNDLE_SUFFIXES:
+            if bundle_dir.name.endswith(suffix):
+                executable = bundle_dir.name[: -len(suffix)]
+                break
+    cache[bundle_dir] = executable
+    return executable
+
+
+def _classify(rel: Path, main_executable_name: str, app_root: Path, cache: dict[Path, str | None]) -> MachOKind:
     parts = rel.parts
-
     if len(parts) == 1 and parts[0] == main_executable_name:
         return "main"
 
-    # Innermost containing directory determines kind: a dylib inside a
-    # .framework is still a "framework" executable, a framework nested
-    # inside a watch app is still a "framework", etc.
-    for name in reversed(parts[:-1]):
+    # Inspect the innermost containing bundle directory. A Mach-O is only an
+    # .appex/.app ("watch_app")/framework executable when it is that bundle's
+    # main executable; dylibs and helpers nested inside bundles keep their own
+    # kind instead of being mistaken for the enclosing bundle.
+    for i in range(len(parts) - 2, -1, -1):
+        name = parts[i]
+        if not name.endswith(_BUNDLE_SUFFIXES):
+            continue
+        bundle_rel = Path(*parts[: i + 1])
+        bundle_dir = app_root.joinpath(*parts[: i + 1])
+        expected = _read_bundle_executable(bundle_dir, cache)
+        direct_main = rel.parent == bundle_rel and expected is not None and rel.name == expected
+
         if name.endswith(".appex"):
-            return "appex"
+            if direct_main:
+                return "appex"
+            return "dylib" if rel.suffix == ".dylib" else "other"
         if name.endswith(".app"):
-            return "watch_app"
-        if name.endswith(".framework"):
+            if direct_main:
+                return "watch_app"
+            return "dylib" if rel.suffix == ".dylib" else "other"
+        # .framework
+        if expected is not None and rel.name == expected:
             return "framework"
+        return "dylib" if rel.suffix == ".dylib" else "other"
 
     if rel.suffix == ".dylib":
         return "dylib"
-
     return "other"
 
 
@@ -58,6 +93,8 @@ def _read_bundle_id(bundle_dir: Path) -> str | None:
         plist = read_plist(bundle_dir / "Info.plist")
     except (OSError, ValueError):
         return None
+    if not isinstance(plist, dict):
+        return None
     bundle_id = plist.get("CFBundleIdentifier")
     return bundle_id if isinstance(bundle_id, str) else None
 
@@ -69,11 +106,12 @@ def build_inventory(bundle: AppBundle) -> list[MachOTarget]:
     main_name = bundle.main_executable_name
 
     targets: list[MachOTarget] = []
+    executable_cache: dict[Path, str | None] = {}
     for path in app_root.rglob("*"):
         if not is_macho_file(path):
             continue
         rel = path.relative_to(app_root)
-        kind = _classify(rel, main_name)
+        kind = _classify(rel, main_name, app_root, executable_cache)
 
         target_bundle_id: str | None
         if kind == "main":

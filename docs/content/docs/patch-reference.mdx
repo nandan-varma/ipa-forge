@@ -147,7 +147,7 @@ Semantics:
   the whole file is searched and `arch` is unnecessary.
 - A universal binary **without** `arch` is an error ("an explicit `arch:` selector
   is required") — ipa-forge refuses to guess.
-- Supported arch names: `arm64`, `armv7`, `x86_64`, `i386`.
+- Supported arch names: `arm64`, `arm64e`, `armv7`, `x86_64`, `i386`.
 - If the pattern occurs more than once, every occurrence is replaced (and
   `expected_matches` must match the actual count).
 - The operation fails during **dry run** if: the executable isn't in the bundle,

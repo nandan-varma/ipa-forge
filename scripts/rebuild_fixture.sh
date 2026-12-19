@@ -44,4 +44,11 @@ OUT="$ROOT/fixtures/synthetic_app.ipa"
 rm -f "$OUT"
 (cd "$BUILD_DIR" && zip -qq -r -y "$OUT" Payload)
 
-echo "Built $OUT"
+# Keep the packaged offline demo copies in sync with the canonical fixtures.
+DEMO="$ROOT/ipa_forge/demo_data"
+mkdir -p "$DEMO/assets"
+cp "$OUT" "$DEMO/synthetic_app.ipa"
+cp "$ROOT/fixtures/patches/example.yaml" "$DEMO/example.yaml"
+cp "$ROOT/fixtures/patches/assets/patched_asset.txt" "$DEMO/assets/patched_asset.txt"
+
+echo "Built $OUT and synced $DEMO"

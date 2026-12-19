@@ -179,8 +179,8 @@ executables, counting byte matches, and hook attachment still need a dry-run.
 
 ### `forge cache [--clear]`
 
-Shows the content-addressed Mach-O analysis cache's location, entry count,
-and size. `--clear` deletes its entries. Unchanged binaries reuse their
+Shows the content-addressed Mach-O/IL2CPP analysis cache's location, entry
+count, and size. `--clear` deletes entries from both caches. Unchanged binaries reuse their
 analysis even after extraction to a different directory; changed binaries
 have different SHA-256 keys. The cache retains at most 16 entries.
 
@@ -513,9 +513,10 @@ with an actionable error before touching your IPA if they don't qualify.
 
 Profile selection rules (see `signing/profile.py::ProfilePool`):
 
-- An **exact** bundle-id match wins; otherwise a **wildcard** (`*`) profile;
-  otherwise a **single** supplied profile is used for everything (the legacy
-  behavior); otherwise an error listing the available patterns.
+- An **exact** bundle-id match wins; otherwise a **wildcard** profile
+  (`*` or a trailing wildcard such as `com.example.*`); otherwise a
+  **single** supplied profile is used for everything (the legacy behavior);
+  otherwise an error listing the available patterns.
 - Two profiles authorizing the same bundle id (or two wildcards) is an
   ambiguity error, not a silent first-win.
 - In single-profile mode, if the lone profile doesn't authorize an app

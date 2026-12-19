@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from ipa_forge.bundle.models import AppBundle
 from ipa_forge.patch.schema import PatchDefinition, VersionExact
-from ipa_forge.patch.version import parse_version
+from ipa_forge.patch.version import compare_versions
 
 
 def target_matches(bundle: AppBundle, definition: PatchDefinition) -> bool:
@@ -16,10 +16,9 @@ def target_matches(bundle: AppBundle, definition: PatchDefinition) -> bool:
     if isinstance(version_spec, VersionExact):
         return bundle.version == version_spec.exact
 
-    v = parse_version(bundle.version)
-    if version_spec.min is not None and v < parse_version(version_spec.min):
+    if version_spec.min is not None and compare_versions(bundle.version, version_spec.min) < 0:
         return False
-    return version_spec.max is None or v < parse_version(version_spec.max)
+    return version_spec.max is None or compare_versions(bundle.version, version_spec.max) < 0
 
 
 def resolve_definitions(

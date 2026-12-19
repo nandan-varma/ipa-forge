@@ -32,10 +32,12 @@ def test_load_macho_thin_returns_slice(compiled_macho_binary: Path) -> None:
     assert arch_name(binary) in _HOST_ARCHES
 
 
-def test_load_macho_thin_ignores_arch_arg(compiled_macho_binary: Path) -> None:
-    """A thin binary is returned as-is even when an arch is requested."""
-    binary = load_macho(compiled_macho_binary, arch="arm64")
-    assert arch_name(binary) in _HOST_ARCHES
+def test_load_macho_thin_validates_explicit_arch(compiled_macho_binary: Path) -> None:
+    """An explicit arch on a thin binary must match the slice, not be ignored."""
+    actual = arch_name(load_macho(compiled_macho_binary))
+    assert arch_name(load_macho(compiled_macho_binary, arch=actual)) == actual
+    with pytest.raises(ArchNotFoundError):
+        load_macho(compiled_macho_binary, arch="armv7")
 
 
 def test_load_macho_invalid_file_raises(tmp_path: Path) -> None:

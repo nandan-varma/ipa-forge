@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as _installed_version
 from pathlib import Path
 from zipfile import BadZipFile
 
 import typer
 
+from ipa_forge import package_version
 from ipa_forge.altstore.source import build_app_entry, write_source_json
+from ipa_forge.analysis import il2cpp as il2cpp_analysis
 from ipa_forge.bundle.ipa import load_bundle
 from ipa_forge.cli import analysis as _analysis  # `forge analysis` subcommands
 from ipa_forge.cli import hooks as _hooks  # `forge hooks` subcommands
@@ -25,7 +26,9 @@ from ipa_forge.patch.lint import lint_definition
 from ipa_forge.patch.loader import PatchLoadError
 from ipa_forge.patch.schema import PatchDefinition
 from ipa_forge.pipeline import PipelineError, run_pipeline
+from ipa_forge.validators.archive_validator import ArchiveValidationError
 from ipa_forge.validators.bundle_validator import BundleValidationError, validate_bundle
+from ipa_forge.validators.ipa_validator import IpaValidationError
 from ipa_forge.verify_output import verify_output
 
 app = typer.Typer()
@@ -33,16 +36,9 @@ app.command()(doctor)
 app.command()(demo)
 
 
-def _package_version() -> str:
-    try:
-        return _installed_version("ipa-forge")
-    except PackageNotFoundError:  # not installed (e.g. run from a source checkout)
-        return "0.1.0"
-
-
 def _version_callback(value: bool) -> None:
     if value:
-        typer.echo(f"ipa-forge {_package_version()}")
+        typer.echo(f"ipa-forge {package_version()}")
         raise typer.Exit()
 
 
@@ -200,12 +196,29 @@ def patch(
             bundle_id_suffix=bundle_id_suffix,
             debuggable=debuggable,
         )
-    except (PipelineError, OSError, ValueError, KeyError, BundleValidationError, subprocess.CalledProcessError) as e:
+    except (
+        PipelineError,
+        OSError,
+        ValueError,
+        KeyError,
+        BundleValidationError,
+        ArchiveValidationError,
+        IpaValidationError,
+        subprocess.CalledProcessError,
+    ) as e:
         fail(str(e), json_output=json_output, code="patch_failed")
 
     if manifest_path is not None:
         try:
-            manifest_path.write_text(result.manifest.to_json() + "\n")
+            manifest_text = result.manifest.to_json() + "\n"
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{manifest_path.name}.", suffix=".tmp", dir=manifest_path.parent)
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(manifest_text)
+                tmp_path.replace(manifest_path)
+            finally:
+                tmp_path.unlink(missing_ok=True)
         except OSError as e:
             fail(f"cannot write manifest '{manifest_path}': {e}", json_output=json_output, code="manifest_write_failed")
 
@@ -281,7 +294,7 @@ def export_source(
     try:
         entry = build_app_entry(ipa, download_url)
         write_source_json(entry, output)
-    except (ValueError, OSError, KeyError, BadZipFile) as e:
+    except (ValueError, OSError, KeyError, BadZipFile, IpaValidationError, TypeError) as e:
         fail(str(e), json_output=json_output, code="export_failed")
     if json_output:
         emit_json(output=str(output), entry=entry)
@@ -302,23 +315,34 @@ def cache_command(
     entirely for one command.
     """
     directory = objc_cache.cache_dir() / "objc"
+    il2cpp_directory = il2cpp_analysis.cache_directory()
     try:
         if clear:
-            removed = objc_cache.clear()
+            removed = objc_cache.clear() + il2cpp_analysis.clear_cache()
             if json_output:
                 emit_json(directory=str(directory), removed=removed)
             else:
-                typer.echo(f"Removed {removed} cached analysis/analyses from {directory}")
+                typer.echo(f"Removed {removed} cached analysis/analyses from {objc_cache.cache_dir()}")
             return
         entries = sorted(directory.glob("*.pickle")) if directory.is_dir() else []
-        total = sum(e.stat().st_size for e in entries)
+        il2cpp_entries = sorted(il2cpp_directory.glob("*.pickle")) if il2cpp_directory.is_dir() else []
+        total = sum(e.stat().st_size for e in entries + il2cpp_entries)
+        entry_count = len(entries) + len(il2cpp_entries)
+        il2cpp_count = len(il2cpp_entries)
     except OSError as e:
         fail(str(e), json_output=json_output, code="cache_failed")
     if json_output:
-        emit_json(directory=str(directory), entries=len(entries), bytes=total, disabled=objc_cache.disabled())
+        emit_json(
+            directory=str(directory),
+            il2cpp_directory=str(il2cpp_directory),
+            entries=entry_count,
+            il2cpp_entries=il2cpp_count,
+            bytes=total,
+            disabled=objc_cache.disabled(),
+        )
         return
-    typer.echo(f"Cache:   {directory}")
-    typer.echo(f"Entries: {len(entries)} ({total / 1e6:.1f} MB)")
+    typer.echo(f"Cache:   {objc_cache.cache_dir()}")
+    typer.echo(f"Entries: {entry_count} ({total / 1e6:.1f} MB; {il2cpp_count} IL2CPP)")
     if objc_cache.disabled():
         typer.secho("FORGE_NO_CACHE is set -- the cache is bypassed", fg=typer.colors.YELLOW)
 

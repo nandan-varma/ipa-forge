@@ -1,6 +1,7 @@
 {
   "$defs": {
     "BinaryReplaceSpec": {
+      "additionalProperties": false,
       "properties": {
         "type": {
           "const": "binary_replace",
@@ -8,10 +9,12 @@
           "type": "string"
         },
         "id": {
+          "minLength": 1,
           "title": "Id",
           "type": "string"
         },
         "executable": {
+          "minLength": 1,
           "title": "Executable",
           "type": "string"
         },
@@ -25,6 +28,7 @@
         },
         "expected_matches": {
           "default": 1,
+          "minimum": 0,
           "title": "Expected Matches",
           "type": "integer"
         },
@@ -69,6 +73,7 @@
       "type": "object"
     },
     "DylibInjectSpec": {
+      "additionalProperties": false,
       "properties": {
         "type": {
           "const": "dylib_inject",
@@ -76,14 +81,17 @@
           "type": "string"
         },
         "id": {
+          "minLength": 1,
           "title": "Id",
           "type": "string"
         },
         "executable": {
+          "minLength": 1,
           "title": "Executable",
           "type": "string"
         },
         "install_name": {
+          "minLength": 1,
           "title": "Install Name",
           "type": "string"
         },
@@ -119,13 +127,16 @@
       "type": "object"
     },
     "HookSpec": {
+      "additionalProperties": false,
       "description": "Declare a runtime hook the patch set relies on, so `forge` can verify\nit against the actual binary and catch silent no-ops on version drift.",
       "properties": {
         "class": {
+          "minLength": 1,
           "title": "Class",
           "type": "string"
         },
         "selector": {
+          "minLength": 1,
           "title": "Selector",
           "type": "string"
         },
@@ -157,6 +168,7 @@
       "type": "object"
     },
     "PlistEditSpec": {
+      "additionalProperties": false,
       "properties": {
         "type": {
           "const": "plist_edit",
@@ -164,6 +176,7 @@
           "type": "string"
         },
         "id": {
+          "minLength": 1,
           "title": "Id",
           "type": "string"
         },
@@ -185,6 +198,7 @@
         },
         "path": {
           "default": "Info.plist",
+          "minLength": 1,
           "title": "Path",
           "type": "string"
         }
@@ -199,6 +213,7 @@
       "type": "object"
     },
     "ResourceAddSpec": {
+      "additionalProperties": false,
       "properties": {
         "type": {
           "const": "resource_add",
@@ -206,14 +221,17 @@
           "type": "string"
         },
         "id": {
+          "minLength": 1,
           "title": "Id",
           "type": "string"
         },
         "path": {
+          "minLength": 1,
           "title": "Path",
           "type": "string"
         },
         "source": {
+          "minLength": 1,
           "title": "Source",
           "type": "string"
         }
@@ -228,6 +246,7 @@
       "type": "object"
     },
     "ResourceRemoveSpec": {
+      "additionalProperties": false,
       "properties": {
         "type": {
           "const": "resource_remove",
@@ -235,10 +254,12 @@
           "type": "string"
         },
         "id": {
+          "minLength": 1,
           "title": "Id",
           "type": "string"
         },
         "path": {
+          "minLength": 1,
           "title": "Path",
           "type": "string"
         }
@@ -252,6 +273,7 @@
       "type": "object"
     },
     "ResourceReplaceSpec": {
+      "additionalProperties": false,
       "properties": {
         "type": {
           "const": "resource_replace",
@@ -259,14 +281,17 @@
           "type": "string"
         },
         "id": {
+          "minLength": 1,
           "title": "Id",
           "type": "string"
         },
         "path": {
+          "minLength": 1,
           "title": "Path",
           "type": "string"
         },
         "source": {
+          "minLength": 1,
           "title": "Source",
           "type": "string"
         }
@@ -281,8 +306,10 @@
       "type": "object"
     },
     "TargetSpec": {
+      "additionalProperties": false,
       "properties": {
         "bundle_id": {
+          "minLength": 1,
           "title": "Bundle Id",
           "type": "string"
         },
@@ -306,8 +333,10 @@
       "type": "object"
     },
     "VersionExact": {
+      "additionalProperties": false,
       "properties": {
         "exact": {
+          "minLength": 1,
           "title": "Exact",
           "type": "string"
         }
@@ -319,6 +348,7 @@
       "type": "object"
     },
     "VersionRange": {
+      "additionalProperties": false,
       "properties": {
         "min": {
           "anyOf": [
@@ -349,6 +379,7 @@
       "type": "object"
     }
   },
+  "additionalProperties": false,
   "properties": {
     "target": {
       "$ref": "#/$defs/TargetSpec"
