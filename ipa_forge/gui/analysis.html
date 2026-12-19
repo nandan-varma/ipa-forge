@@ -147,6 +147,13 @@
         </div>
       </div>
 
+      <div id="fieldsSecurity" class="row hidden">
+        <div>
+          <label for="arch">Architecture (optional; required for universal binaries)</label>
+          <input type="text" id="arch" placeholder="e.g. arm64" />
+        </div>
+      </div>
+
       <button id="runBtn">Run</button>
       <div class="status error" id="status"></div>
       <pre id="output" class="hidden"></pre>
@@ -158,6 +165,7 @@
       const fieldsDiff = document.getElementById("fieldsDiff");
       const fieldsClassdump = document.getElementById("fieldsClassdump");
       const fieldsStrings = document.getElementById("fieldsStrings");
+      const fieldsSecurity = document.getElementById("fieldsSecurity");
       const runBtn = document.getElementById("runBtn");
       const status = document.getElementById("status");
       const output = document.getElementById("output");
@@ -168,6 +176,7 @@
         fieldsDiff.classList.toggle("hidden", a !== "diff");
         fieldsClassdump.classList.toggle("hidden", a !== "classdump");
         fieldsStrings.classList.toggle("hidden", a !== "strings");
+        fieldsSecurity.classList.toggle("hidden", a !== "security");
       }
       action.addEventListener("change", updateFields);
       updateFields();
@@ -206,13 +215,17 @@
             fd.append("min_len", document.getElementById("minLen").value || "4");
             const ss = document.getElementById("stringsSearch").value.trim();
             if (ss) fd.append("search", ss);
+          } else if (a === "security") {
+            const arch = document.getElementById("arch").value.trim();
+            if (arch) fd.append("arch", arch);
           }
         }
 
         runBtn.disabled = true;
         try {
           const res = await fetch(url, { method: "POST", body: fd });
-          const data = await res.json();
+          let data = {};
+          try { data = await res.json(); } catch (_) { data = {}; }
           if (!res.ok) {
             status.textContent = data.error || "Request failed.";
             status.style.display = "block";
@@ -220,6 +233,9 @@
           }
           output.textContent = data.text || "(empty)";
           output.classList.remove("hidden");
+        } catch (err) {
+          status.textContent = "Request failed.";
+          status.style.display = "block";
         } finally {
           runBtn.disabled = false;
         }

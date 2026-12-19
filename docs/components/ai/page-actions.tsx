@@ -31,13 +31,20 @@ export function MarkdownCopyButton({
     setLoading(true);
 
     try {
-      const promise = fetch(withBasePath(markdownUrl)).then((res) => res.text());
+      const promise = fetch(withBasePath(markdownUrl)).then(async (res) => {
+        if (!res.ok) throw new Error(`Failed to fetch markdown (${res.status})`);
+        return res.text();
+      });
       cache.set(markdownUrl, promise);
+      promise.catch(() => cache.delete(markdownUrl));
       await navigator.clipboard.write([
         new ClipboardItem({
           'text/plain': promise,
         }),
       ]);
+    } catch (error) {
+      cache.delete(markdownUrl);
+      throw error;
     } finally {
       setLoading(false);
     }

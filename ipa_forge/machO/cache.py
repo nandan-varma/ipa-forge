@@ -81,6 +81,10 @@ def _evict_over_cap(directory: Path) -> None:
         stale.unlink(missing_ok=True)
 
 
+def _is_analysis(value: object) -> bool:
+    return all(hasattr(value, attr) for attr in ("classes", "classnames", "selectors", "methnames", "raw_data"))
+
+
 def load(path: Path) -> MachOAnalysis | None:
     """Return the cached analysis for `path`, or None on a miss.
 
@@ -93,8 +97,10 @@ def load(path: Path) -> MachOAnalysis | None:
     try:
         entry = _entry_path(path)
         with open(entry, "rb") as f:
-            analysis: MachOAnalysis = pickle.load(f)
-    except (OSError, pickle.UnpicklingError, AttributeError, EOFError, ValueError):
+            analysis = pickle.load(f)
+    except Exception:  # noqa: BLE001 -- a broken/incompatible cache must never break a command
+        return None
+    if not _is_analysis(analysis):
         return None
     # Mark the entry as recently used, for the eviction order.
     with contextlib.suppress(OSError):
@@ -108,9 +114,10 @@ def store(path: Path, analysis: MachOAnalysis) -> None:
     if disabled():
         return
     raw_data, main_executable = analysis.raw_data, analysis.main_executable
+    tmp: Path | None = None
     try:
         entry = _entry_path(path)
-        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         # raw_data is restored by the caller from disk; main_executable is a
         # path into a temporary extraction directory that will not exist next
         # run, so neither belongs in a shared entry.
@@ -121,10 +128,14 @@ def store(path: Path, analysis: MachOAnalysis) -> None:
             pickle.dump(analysis, f, protocol=pickle.HIGHEST_PROTOCOL)
         # Atomic publish: a reader never sees a half-written entry.
         tmp.replace(entry)
+        tmp = None
         _evict_over_cap(entry.parent)
-    except (OSError, pickle.PicklingError):
+    except (OSError, pickle.PicklingError, TypeError, AttributeError):
         pass
     finally:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
         analysis.raw_data, analysis.main_executable = raw_data, main_executable
 
 

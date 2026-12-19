@@ -22,7 +22,11 @@ ipa="" device="" timeout=600
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --device) device="${2:?}"; shift 2 ;;
-    --timeout) timeout="${2:?}"; shift 2 ;;
+    --timeout)
+      [[ "${2:-}" =~ ^[0-9]+$ ]] || die "--timeout must be a non-negative integer"
+      timeout="$2"
+      shift 2
+      ;;
     -h|--help) usage ;;
     -*) usage ;;
     *) [[ -z "$ipa" ]] || usage; ipa="$1"; shift ;;
@@ -34,7 +38,10 @@ ipa="$(cd "$(dirname "$ipa")" && pwd)/$(basename "$ipa")"
 
 work="$(mktemp -d -t altstore-install)"
 server_pid=""
-cleanup() { [[ -n "$server_pid" ]] && kill "$server_pid" 2>/dev/null; rm -rf "$work"; }
+cleanup() {
+  if [[ -n "$server_pid" ]]; then kill "$server_pid" 2>/dev/null || true; fi
+  rm -rf "$work"
+}
 trap cleanup EXIT
 
 json() { python3 -I -c "$1" "${@:2}"; }
@@ -59,8 +66,19 @@ if devs and ok(devs[0]):
 [[ -n "$udid" ]] || die "no connected device${device:+ matching \"$device\"} — unlock the phone, same Wi-Fi as this Mac, check Xcode > Devices"
 
 # --- app info -------------------------------------------------------------
-unzip -q -o "$ipa" 'Payload/*.app/Info.plist' -d "$work/ipa" || die "not an IPA: $ipa"
-plist="$(ls "$work"/ipa/Payload/*.app/Info.plist | head -1)"
+mkdir -p "$work/ipa"
+plist="$work/ipa/Info.plist"
+python3 -I - "$ipa" "$plist" <<'PY' || die "not an IPA: $ipa"
+import plistlib, sys, zipfile
+ipa, out = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(ipa) as z:
+    names = [n for n in z.namelist() if n.count("/") == 2 and n.startswith("Payload/") and n.endswith(".app/Info.plist")]
+    if len(names) != 1:
+        raise SystemExit("expected exactly one top-level Payload/<App>.app/Info.plist")
+    data = z.read(names[0])
+with open(out, "wb") as f:
+    f.write(data)
+PY
 bundle_id="$(plutil -extract CFBundleIdentifier raw "$plist")"
 version="$(plutil -extract CFBundleShortVersionString raw "$plist")"
 

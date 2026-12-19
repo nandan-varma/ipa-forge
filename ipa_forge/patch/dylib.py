@@ -11,8 +11,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from ipa_forge.machO.injector import InjectionStatus, inject_dylib
-from ipa_forge.patch.base import PatchContext, PatchResult
+from ipa_forge.machO.injector import (
+    InjectionStatus,
+    dry_run_inject_dylib,
+    inject_dylib,
+)
+from ipa_forge.patch.base import ExecutableTargetError, PatchContext, PatchResult
 
 
 @dataclass
@@ -24,22 +28,31 @@ class DylibInjectOp:
     load_command: str = "LC_LOAD_DYLIB"
 
     def _resolve_target(self, ctx: PatchContext) -> Path:
-        for target in ctx.bundle.executables:
-            if Path(target.bundle_relative).name == self.executable:
-                return target.path
-        raise FileNotFoundError(f"executable '{self.executable}' not found in bundle inventory")
+        matches = [target for target in ctx.bundle.executables if Path(target.bundle_relative).name == self.executable]
+        if not matches:
+            raise ExecutableTargetError(f"executable '{self.executable}' not found in bundle inventory")
+        if len(matches) > 1:
+            paths = ", ".join(target.bundle_relative for target in matches)
+            raise ExecutableTargetError(
+                f"executable '{self.executable}' is ambiguous in bundle inventory ({paths}); "
+                "rename the duplicate executable or choose a unique one"
+            )
+        return matches[0].path
 
     def dry_run(self, ctx: PatchContext) -> PatchResult:
         try:
-            self._resolve_target(ctx)
-        except FileNotFoundError as e:
+            target_path = self._resolve_target(ctx)
+        except ExecutableTargetError as e:
             return PatchResult(op_id=self.op_id, status="failed", message=str(e))
-        return PatchResult(op_id=self.op_id, status="dry_run_ok")
+        result = dry_run_inject_dylib(target_path, self.install_name, arch=self.arch, load_command=self.load_command)
+        if result.status in (InjectionStatus.INJECTED, InjectionStatus.INJECTION_SKIPPED):
+            return PatchResult(op_id=self.op_id, status="dry_run_ok", message=result.message)
+        return PatchResult(op_id=self.op_id, status="failed", message=f"{result.status.value}: {result.message}")
 
     def apply(self, ctx: PatchContext) -> PatchResult:
         try:
             target_path = self._resolve_target(ctx)
-        except FileNotFoundError as e:
+        except ExecutableTargetError as e:
             return PatchResult(op_id=self.op_id, status="failed", message=str(e))
 
         result = inject_dylib(target_path, self.install_name, arch=self.arch, load_command=self.load_command)

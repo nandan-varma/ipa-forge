@@ -13,6 +13,10 @@ from ipa_forge.bundle.models import AppBundle
 PatchStatus = Literal["applied", "skipped", "failed", "dry_run_ok"]
 
 
+class ExecutableTargetError(Exception):
+    """Raised when an executable name is missing or ambiguous in the bundle."""
+
+
 @dataclass
 class PatchContext:
     bundle: AppBundle

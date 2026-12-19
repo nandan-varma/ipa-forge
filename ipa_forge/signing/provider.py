@@ -24,6 +24,8 @@ class SignResult:
     target: Path
     identity: str
     entitlements: dict[str, Any]
+    bundle_id: str | None = None
+    profile_uuid: str | None = None
 
 
 @dataclass
@@ -55,8 +57,8 @@ class LocalIdentityProvider(SigningProvider):
 
     def sign(self, target: Path, entitlements: dict[str, Any], identity: str) -> SignResult:
         entitlements_path = target.parent / f".{target.name}.entitlements.plist"
-        write_plist(entitlements_path, entitlements)
         try:
+            write_plist(entitlements_path, entitlements)
             codesign_sign(target, identity, entitlements_path)
         finally:
             entitlements_path.unlink(missing_ok=True)

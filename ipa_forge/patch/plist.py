@@ -45,12 +45,15 @@ class PlistEditOp:
             return dry
 
         target = self._resolve(ctx)
-        plist = read_plist(target)
-        if self.action == "set":
-            plist[self.key] = self.value
-        else:
-            del plist[self.key]
-        write_plist(target, plist)
+        try:
+            plist = read_plist(target)
+            if self.action == "set":
+                plist[self.key] = self.value
+            else:
+                del plist[self.key]
+            write_plist(target, plist)
+        except (OSError, ValueError) as e:
+            return PatchResult(op_id=self.op_id, status="failed", message=f"failed to update '{target}': {e}")
 
         return PatchResult(
             op_id=self.op_id,

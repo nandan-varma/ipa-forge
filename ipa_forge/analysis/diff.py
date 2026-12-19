@@ -32,6 +32,7 @@ class AnalysisDiff:
     # class name -> (added selectors, removed selectors); instance + class
     # methods combined, only for classes present in both builds.
     changed_class_methods: dict[str, tuple[set[str], set[str]]] = field(default_factory=dict)
+    moved_class_methods: dict[str, list[tuple[str, str, str]]] = field(default_factory=dict)
     changed_plist_keys: dict[str, tuple[Any, Any]] = field(default_factory=dict)
 
     @property
@@ -42,6 +43,7 @@ class AnalysisDiff:
             or self.added_protocols
             or self.removed_protocols
             or self.changed_class_methods
+            or self.moved_class_methods
             or self.changed_plist_keys
         )
 
@@ -87,12 +89,29 @@ def diff_analyses(
     new_plist: dict[str, Any],
 ) -> AnalysisDiff:
     added_classes, removed_classes, changed_methods = diff_classes(old, new)
+    moved_methods: dict[str, list[tuple[str, str, str]]] = {}
+    for name in set(old.classes) & set(new.classes):
+        old_cls = old.classes[name]
+        new_cls = new.classes[name]
+        moves = [
+            (selector, "instance", "class")
+            for selector in set(old_cls.inst) & set(new_cls.cls)
+            if selector not in new_cls.inst
+        ]
+        moves += [
+            (selector, "class", "instance")
+            for selector in set(old_cls.cls) & set(new_cls.inst)
+            if selector not in new_cls.cls
+        ]
+        if moves:
+            moved_methods[name] = sorted(moves)
     return AnalysisDiff(
         added_classes=added_classes,
         removed_classes=removed_classes,
         added_protocols=set(new.protocols) - set(old.protocols),
         removed_protocols=set(old.protocols) - set(new.protocols),
         changed_class_methods=changed_methods,
+        moved_class_methods=moved_methods,
         changed_plist_keys=diff_plists(old_plist, new_plist),
     )
 
@@ -120,6 +139,11 @@ def render_diff(diff: AnalysisDiff) -> str:
                 lines.append(f"    {cls}: + {', '.join(sorted(added_m))}")
             if removed_m:
                 lines.append(f"    {cls}: - {', '.join(sorted(removed_m))}")
+    if diff.moved_class_methods:
+        lines.append(f"~ {len(diff.moved_class_methods)} class(es) with moved methods:")
+        for cls, moves in sorted(diff.moved_class_methods.items()):
+            for selector, old_kind, new_kind in moves:
+                lines.append(f"    {cls}: {old_kind}->{new_kind} {selector}")
     if diff.changed_plist_keys:
         lines.append(f"~ {len(diff.changed_plist_keys)} Info.plist key(s) changed:")
         for key, (old_v, new_v) in sorted(diff.changed_plist_keys.items()):

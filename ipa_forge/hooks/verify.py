@@ -65,7 +65,7 @@ BLOCKING_STATUSES = frozenset({"missing-class", "missing-selector", "elsewhere",
 classifies a hook report exactly as the verifier does, instead of repeating
 the status names."""
 
-_SYSTEM_PREFIXES = ("NS", "UI", "CA", "AV", "MP", "CF", "CG", "SK", "_", "TUI")
+_SYSTEM_PREFIXES = ("NS", "UI", "CA", "AV", "MP", "CF", "CG", "SK", "TUI")
 
 # Selectors hooks commonly target that are defined on system superclasses
 # (UIView/UIButton/UIViewController etc.) — not visible in the app's class
@@ -190,6 +190,20 @@ def _is_system_class(name: str) -> bool:
     )
 
 
+def _methods_for_class(analysis: MachOAnalysis, cls_name: str, kind: Literal["instance", "class"]) -> dict[str, str]:
+    """Methods implemented by a class plus any categories attached to it."""
+    cls = analysis.classes.get(cls_name)
+    pool = "cls" if kind == "class" else "inst"
+    methods: dict[str, str] = {}
+    if cls is not None:
+        methods.update(getattr(cls, pool))
+    for category in analysis.categories:
+        if category.class_name == cls_name:
+            for selector, encoding in getattr(category, pool).items():
+                methods.setdefault(selector, encoding)
+    return methods
+
+
 def _ancestry(analysis: MachOAnalysis, name: str) -> list[str]:
     chain: list[str] = []
     seen: set[str] = set()
@@ -211,10 +225,28 @@ def verify_hooks(analysis: MachOAnalysis, hooks: list[HookDecl]) -> list[HookRes
         mc = analysis.classes.get(cls)
 
         if hook.added:
-            # The tweak ADDS the method. If the binary references the selector
+            # The tweak ADDS the method, but the class still has to exist for
+            # the hook to attach. If the binary references the selector
             # (selrefs) but no class implements it, the app is calling into a
             # hole that this add fills — exactly the intended state.
-            if sel in analysis.selectors:
+            class_known = (
+                cls in analysis.classes
+                or cls in analysis.classnames
+                or _is_system_class(cls)
+                or contains_string(analysis, cls)
+            )
+            if not class_known:
+                results.append(
+                    HookResult(
+                        cls,
+                        sel,
+                        hook.kind,
+                        "missing-class",
+                        "class not found in the binary (added method cannot attach)",
+                        hook.required,
+                    )
+                )
+            elif sel in analysis.selectors:
                 results.append(
                     HookResult(
                         cls, sel, hook.kind, "ok", "app references this selector; the tweak provides it", hook.required
@@ -305,11 +337,10 @@ def verify_hooks(analysis: MachOAnalysis, hooks: list[HookDecl]) -> list[HookRes
 
         # class present — walk the ancestry for the selector
         chain = _ancestry(analysis, cls)
-        pool = "cls" if hook.kind == "class" else "inst"
         found = False
         found_at: str | None = None
         for ancestor in chain:
-            methods = getattr(analysis.classes[ancestor], pool)
+            methods = _methods_for_class(analysis, ancestor, hook.kind)
             if sel in methods:
                 found = True
                 found_at = ancestor
@@ -344,8 +375,9 @@ def verify_hooks(analysis: MachOAnalysis, hooks: list[HookDecl]) -> list[HookRes
             )
             continue
         if sel in analysis.selectors:
-            pool_of = "cls" if hook.kind == "class" else "inst"
-            parsed_anywhere = any(sel in getattr(c, pool_of) for c in analysis.classes.values())
+            parsed_anywhere = any(sel in _methods_for_class(analysis, c, hook.kind) for c in analysis.classes) or any(
+                sel in getattr(category, "cls" if hook.kind == "class" else "inst") for category in analysis.categories
+            )
             if parsed_anywhere:
                 results.append(
                     HookResult(
@@ -420,9 +452,8 @@ def _attach_encodings(analysis: MachOAnalysis, hooks: list[HookDecl], results: l
     """Fill each result's ``encoding`` from the method it binds to (own class
     first, then ancestors) and check any declared block signature against it."""
     for hook, r in zip(hooks, results, strict=True):
-        pool = "cls" if hook.kind == "class" else "inst"
         for ancestor in _ancestry(analysis, hook.class_name):
-            enc = getattr(analysis.classes[ancestor], pool).get(hook.selector)
+            enc = _methods_for_class(analysis, ancestor, hook.kind).get(hook.selector)
             if enc:
                 r.encoding = enc
                 break

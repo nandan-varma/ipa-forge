@@ -54,8 +54,10 @@ def log(msg: str) -> None:
     print(msg, flush=True)
 
 
-def run(cmd: list[str], *, timeout: float | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+def run(
+    cmd: list[str], *, timeout: float | None = None, check: bool = True, cwd: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
     if check and p.returncode != 0:
         raise subprocess.CalledProcessError(p.returncode, cmd, p.stdout, p.stderr)
     return p
@@ -201,11 +203,21 @@ def pick_profile(udid: str, bundle_id: str) -> tuple[Path, str, str]:
 
 
 def ipa_info(ipa: Path) -> dict:
-    with zipfile.ZipFile(ipa) as z:
-        name = next((n for n in z.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)), None)
-        if not name:
-            raise Fail(f"{ipa} is not an IPA", "pass a .ipa with Payload/<App>.app")
-        return plistlib.loads(z.read(name))
+    try:
+        with zipfile.ZipFile(ipa) as z:
+            names = [
+                n
+                for n in z.namelist()
+                if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)
+            ]
+            if len(names) != 1:
+                raise Fail(f"{ipa} is not an IPA", "pass a .ipa with exactly one Payload/<App>.app/Info.plist")
+            data = plistlib.loads(z.read(names[0]))
+    except (OSError, zipfile.BadZipFile, plistlib.InvalidFileException, ValueError) as e:
+        raise Fail(f"cannot read IPA metadata from {ipa}: {e}", "pass a valid .ipa") from e
+    if not isinstance(data, dict):
+        raise Fail(f"{ipa} has an invalid Info.plist", "pass a .ipa with a plist Info.plist")
+    return data
 
 
 # --- install / launch -------------------------------------------------------
@@ -474,22 +486,51 @@ def smoke_test(
 
 
 def load_app(name: str) -> tuple[Path, Path]:
-    cfg = json.loads(LOCAL_CONFIG.read_text()) if LOCAL_CONFIG.exists() else {}
-    entry = cfg.get("apps", {}).get(name)
-    if not entry:
+    try:
+        cfg = json.loads(LOCAL_CONFIG.read_text()) if LOCAL_CONFIG.exists() else {}
+    except (OSError, json.JSONDecodeError) as e:
+        raise Fail(f"cannot read {LOCAL_CONFIG.name}: {e}", f"fix {LOCAL_CONFIG.name} JSON") from e
+    if not isinstance(cfg, dict):
+        raise Fail(f"{LOCAL_CONFIG.name} must be a JSON object", f"fix {LOCAL_CONFIG.name}")
+    apps = cfg.get("apps")
+    entry = apps.get(name) if isinstance(apps, dict) else None
+    if not isinstance(entry, dict) or not isinstance(entry.get("ipa"), str):
         raise Fail(f'no app "{name}" in {LOCAL_CONFIG.name}', f'add {{"apps": {{"{name}": {{"ipa": "<base.ipa>"}}}}}}')
     ipa = Path(os.path.expanduser(entry["ipa"]))
-    patches = REPO / entry.get("patches", f"patches/{name}/{name}.yaml")
+    patches_value = entry.get("patches", f"patches/{name}/{name}.yaml")
+    if not isinstance(patches_value, str):
+        raise Fail(f"apps.{name}.patches must be a path", f"fix apps.{name}.patches in {LOCAL_CONFIG.name}")
+    patches = REPO / patches_value
     if not ipa.is_file():
         raise Fail(f"base IPA missing: {ipa}", f"fix apps.{name}.ipa in {LOCAL_CONFIG.name}")
     return ipa, patches
+
+
+def forge_path() -> Path:
+    candidates = [FORGE]
+    env_forge = os.environ.get("FORGE")
+    if env_forge:
+        candidates.append(Path(env_forge))
+    which = shutil.which("forge")
+    if which:
+        candidates.append(Path(which))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise Fail(
+        "forge executable not found",
+        "install the package into .venv (pip install -e .) or set FORGE=/path/to/forge",
+    )
 
 
 def build_dylibs(patches: Path) -> None:
     script = patches.parent / "dylib" / "build.sh"
     if script.is_file():
         log(f"building {script.relative_to(REPO)}")
-        p = run([str(script)], check=False, timeout=900)
+        try:
+            p = run([str(script)], check=False, timeout=900, cwd=script.parent)
+        except OSError as e:
+            raise Fail(f"cannot run {script.name}: {e}", "make the script executable or fix its shebang") from e
         if p.returncode != 0:
             log((p.stdout + p.stderr)[-2000:])
             raise Fail("dylib build failed", f"fix the compile errors above, then rerun ({script.name})")
@@ -555,9 +596,10 @@ def main() -> int:
             build_dylibs(patches)
         out_dir = REPO / "build" / "device"
         out_dir.mkdir(parents=True, exist_ok=True)
-        out_ipa = out_dir / f"{label}_{info.get('CFBundleShortVersionString', '')}_dev.ipa"
+        mode_suffix = "release" if args.release else "dev"
+        out_ipa = out_dir / f"{label}_{info.get('CFBundleShortVersionString', '')}_{mode_suffix}.ipa"
         cmd = [
-            str(FORGE),
+            str(forge_path()),
             "patch",
             "--ipa",
             str(base),
@@ -593,6 +635,11 @@ def main() -> int:
         after = installed.get(bundle_id)
         if after is None:
             raise Fail(f"{bundle_id} is not installed", "install it before using --launch-only")
+        if after.get("version") not in (None, version):
+            raise Fail(
+                f"installed {bundle_id} is version {after.get('version')}, but the signed IPA is {version}",
+                "install the matching build or pass its signed IPA",
+            )
     else:
         before = installed.get(bundle_id, {}).get("url")
         log(f"installing {bundle_id} {version}…")
@@ -622,6 +669,9 @@ if __name__ == "__main__":
         sys.exit(1)
     except subprocess.TimeoutExpired as e:
         print(f"error: timed out: {' '.join(map(str, e.cmd))[:120]} — unlock the phone and retry", file=sys.stderr)
+        sys.exit(1)
+    except (OSError, ValueError, KeyError) as e:
+        print(f"error: {e}", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from ipa_forge.bundle.models import AppBundle
+from ipa_forge.bundle.plist import PlistError, validate_info_plist
 
 
 class BundleValidationError(Exception):
@@ -11,10 +12,10 @@ class BundleValidationError(Exception):
 
 
 def validate_bundle(bundle: AppBundle) -> None:
-    if "CFBundleIdentifier" not in bundle.info_plist:
-        raise BundleValidationError("Info.plist is missing CFBundleIdentifier")
-    if "CFBundleExecutable" not in bundle.info_plist:
-        raise BundleValidationError("Info.plist is missing CFBundleExecutable")
+    try:
+        validate_info_plist(bundle.info_plist)
+    except PlistError as e:
+        raise BundleValidationError(str(e)) from e
 
     main_executable = bundle.root / bundle.main_executable_name
     if not main_executable.is_file():

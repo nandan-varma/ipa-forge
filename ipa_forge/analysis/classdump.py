@@ -72,7 +72,8 @@ def render_protocol(proto: MachOProtocol) -> str:
 
 
 def render_category(cat: MachOCategory) -> str:
-    lines = [f"@interface {cat.class_name} ({cat.name})"]
+    conforms = f" <{', '.join(sorted(cat.protocols))}>" if cat.protocols else ""
+    lines = [f"@interface {cat.class_name} ({cat.name}){conforms}"]
     lines.extend(_method_lines(cat.cls, "+"))
     lines.extend(_method_lines(cat.inst, "-"))
     lines.append("@end")

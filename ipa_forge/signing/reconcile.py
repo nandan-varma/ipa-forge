@@ -19,10 +19,21 @@ _PROFILE_AUTHORITATIVE_KEYS = ("application-identifier", "com.apple.developer.te
 
 
 def _concretize(value: Any, bundle_id: str | None) -> Any:
-    """A wildcard profile authorizes `TEAM.*`; the signed binary must claim
-    the concrete `TEAM.<bundle id>` or installd rejects it (0xe8008015)."""
+    """A wildcard profile authorizes `TEAM.*` or `TEAM.com.example.*`; the
+    signed binary must claim the concrete app id or installd rejects it
+    (0xe8008015)."""
     if bundle_id and isinstance(value, str) and value.endswith("*"):
-        return value[:-1] + bundle_id
+        prefix = value[:-1]
+        # Values are `TEAM.<app-id-pattern>`. For `TEAM.*` the wildcard is the
+        # whole app id; for `TEAM.com.example.*` only the suffix after the
+        # shared app-id prefix is supplied by the bundle id.
+        if "." in prefix:
+            team_prefix, app_prefix = prefix.split(".", 1)
+            if app_prefix and bundle_id.startswith(app_prefix):
+                return f"{team_prefix}.{app_prefix}{bundle_id[len(app_prefix) :]}"
+            if not app_prefix:
+                return f"{team_prefix}.{bundle_id}"
+        return prefix + bundle_id
     return value
 
 

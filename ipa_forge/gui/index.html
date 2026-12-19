@@ -152,10 +152,16 @@
 
       let currentFile = null;
       let currentPatchSet = null;
+      let analyzeGeneration = 0;
+      let patchGeneration = 0;
 
-      function showStatus(kind, html) {
+      function showStatus(kind, text) {
         status.className = "status " + kind;
-        status.innerHTML = html;
+        status.textContent = text;
+      }
+
+      function clearDownload() {
+        download.replaceChildren();
       }
 
       function setDetected(app, version, patchSet, target) {
@@ -167,35 +173,59 @@
       }
 
       async function analyze(file) {
+        const generation = ++analyzeGeneration;
+        currentPatchSet = null;
+        patchBtn.disabled = true;
         showStatus("info", "Analyzing…");
-        download.innerHTML = "";
-        const fd = new FormData();
-        fd.append("ipa", file);
-        const res = await fetch("/detect", { method: "POST", body: fd });
-        const data = await res.json();
-        if (!res.ok) {
-          showStatus("error", data.error || "Could not read the IPA.");
-          patchBtn.disabled = true;
-          return;
-        }
-        const ps = data.patch_sets || [];
-        currentPatchSet = ps[0] ? ps[0].name : null;
-        setDetected(data.bundle_id, data.version, currentPatchSet || "none", ps[0] ? ps[0].target_version : "–");
-
-        if (!ps.length) {
-          showStatus("error", "No patch set found for <b>" + (data.bundle_id || "this app") + "</b>.");
-          patchBtn.disabled = true;
-        } else if (data.mismatch) {
-          showStatus(
-            "warn",
-            "Heads up: this patch set targets <b>" + ps[0].target_version + "</b> but your IPA is <b>" +
-              data.version + "</b>. The hooks gate will still verify everything — patching is allowed."
+        clearDownload();
+        try {
+          const fd = new FormData();
+          fd.append("ipa", file);
+          const res = await fetch("/detect", { method: "POST", body: fd });
+          let data = {};
+          try { data = await res.json(); } catch (_) { data = {}; }
+          if (generation !== analyzeGeneration) return;
+          if (!res.ok) {
+            showStatus("error", data.error || "Could not read the IPA.");
+            return;
+          }
+          const ps = data.patch_sets || [];
+          const chosen = ps.find((p) => p.matches) || ps[0];
+          currentPatchSet = chosen ? chosen.name : null;
+          setDetected(
+            data.bundle_id,
+            data.version,
+            currentPatchSet || "none",
+            chosen ? chosen.target_version : "–"
           );
-          patchBtn.disabled = false;
-        } else {
-          showStatus("info", "Ready — patch set <b>" + currentPatchSet + "</b> matches.");
-          patchBtn.disabled = false;
+          if (!ps.length || !chosen) {
+            showStatus("error", "No patch set found for " + (data.bundle_id || "this app") + ".");
+            patchBtn.disabled = true;
+          } else if (data.mismatch) {
+            showStatus(
+              "warn",
+              "Heads up: this patch set targets " + chosen.target_version +
+                " but your IPA is " + data.version +
+                ". The hooks gate will still verify everything — patching is allowed."
+            );
+            patchBtn.disabled = false;
+          } else {
+            showStatus("info", "Ready — patch set " + currentPatchSet + " matches.");
+            patchBtn.disabled = false;
+          }
+        } catch (err) {
+          if (generation !== analyzeGeneration) return;
+          showStatus("error", "Could not read the IPA.");
+          patchBtn.disabled = true;
         }
+      }
+
+      function chooseFile(file) {
+        currentFile = file;
+        patchGeneration++;
+        dropText.textContent = file.name;
+        dropText.classList.add("file-name");
+        analyze(file);
       }
 
       drop.addEventListener("click", () => fileInput.click());
@@ -204,45 +234,49 @@
       drop.addEventListener("drop", (e) => {
         e.preventDefault();
         drop.classList.remove("dragover");
-        if (e.dataTransfer.files.length) {
-          currentFile = e.dataTransfer.files[0];
-          dropText.textContent = currentFile.name;
-          dropText.classList.add("file-name");
-          analyze(currentFile);
-        }
+        if (e.dataTransfer.files.length) chooseFile(e.dataTransfer.files[0]);
       });
       fileInput.addEventListener("change", () => {
-        if (fileInput.files.length) {
-          currentFile = fileInput.files[0];
-          dropText.textContent = currentFile.name;
-          dropText.classList.add("file-name");
-          analyze(currentFile);
-        }
+        if (fileInput.files.length) chooseFile(fileInput.files[0]);
       });
 
       patchBtn.addEventListener("click", async () => {
         if (!currentFile || !currentPatchSet) return;
+        const file = currentFile;
+        const patchSet = currentPatchSet;
+        const generation = ++patchGeneration;
         patchBtn.disabled = true;
         showStatus("info", "Patching… (a 150 MB IPA takes a few minutes)");
-        download.innerHTML = "";
-        const fd = new FormData();
-        fd.append("ipa", currentFile);
-        fd.append("patch_set", currentPatchSet);
-        fd.append("no_sign", "true");
-        const res = await fetch("/patch", { method: "POST", body: fd });
-        const data = await res.json();
-        if (!res.ok) {
-          showStatus("error", data.error || "Patching failed.");
+        clearDownload();
+        try {
+          const fd = new FormData();
+          fd.append("ipa", file);
+          fd.append("patch_set", patchSet);
+          fd.append("no_sign", "true");
+          const res = await fetch("/patch", { method: "POST", body: fd });
+          let data = {};
+          try { data = await res.json(); } catch (_) { data = {}; }
+          if (generation !== patchGeneration) return;
+          if (!res.ok) {
+            showStatus("error", data.error || "Patching failed.");
+            patchBtn.disabled = false;
+            return;
+          }
+          const manifest = data.manifest || {};
+          const applied = (manifest.patches_applied || []).filter((p) => p.status === "applied").length;
+          showStatus("info", "Patched — " + applied + " operation(s) applied.");
+          if (data.download_url) {
+            const link = document.createElement("a");
+            link.href = data.download_url;
+            link.textContent = "Download patched IPA";
+            download.replaceChildren(link);
+          }
           patchBtn.disabled = false;
-          return;
+        } catch (err) {
+          if (generation !== patchGeneration) return;
+          showStatus("error", "Patching failed.");
+          patchBtn.disabled = false;
         }
-        const manifest = data.manifest || {};
-        const applied = (manifest.patches_applied || []).filter((p) => p.status === "applied").length;
-        showStatus("info", "Patched — " + applied + " operation(s) applied.");
-        if (data.download_url) {
-          download.innerHTML = '<a href="' + data.download_url + '">Download patched IPA</a>';
-        }
-        patchBtn.disabled = false;
       });
     </script>
   </body>

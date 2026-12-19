@@ -92,10 +92,17 @@ def test_lint_sources_relative_to_definition(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
 
 
-def test_lint_duplicate_hooks(tmp_path):
+def test_lint_duplicate_hooks_of_same_kind_rejected(tmp_path):
+    hook = {"class": "Foo", "selector": "bar:"}
+    path = definition(tmp_path, hooks=[hook, hook])
+    assert_failure(path, "duplicate hook Foo bar:")
+
+
+def test_lint_instance_and_class_hooks_with_same_selector_allowed(tmp_path):
     hook = {"class": "Foo", "selector": "bar:"}
     path = definition(tmp_path, hooks=[hook, {**hook, "kind": "class"}])
-    assert_failure(path, "duplicate hook Foo bar:")
+    result = runner.invoke(app, ["lint", str(path)])
+    assert result.exit_code == 0, result.output
 
 
 def test_lint_distinct_hooks(tmp_path):

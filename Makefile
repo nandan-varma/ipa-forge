@@ -36,8 +36,8 @@ gui:
 dry-patch:
 	@test -n "$(APP)" || { echo "usage: make dry-patch APP=<app> IPA=path/to/App.ipa" >&2; exit 1; }
 	@test -n "$(IPA)" || { echo "usage: make dry-patch APP=<app> IPA=path/to/App.ipa" >&2; exit 1; }
-	forge patch --ipa $(IPA) --patches patches/$(APP)/$(APP).yaml --output /tmp/dry.ipa --dry-run
+	forge patch --ipa "$(IPA)" --patches "patches/$(APP)/$(APP).yaml" --output /tmp/dry.ipa --dry-run
 
 build-dylib:
 	@test -n "$(APP)" || { echo "usage: make build-dylib APP=<app>" >&2; exit 1; }
-	patches/$(APP)/dylib/build.sh
+	"patches/$(APP)/dylib/build.sh"

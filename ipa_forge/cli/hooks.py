@@ -16,10 +16,12 @@ verify/fix/verify loop.
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
+from typing import NoReturn
 
 import typer
 
@@ -31,6 +33,13 @@ from ipa_forge.hooks.scan import scan_hook_sources
 from ipa_forge.hooks.verify import HookDecl, verify_hooks
 from ipa_forge.machO.objc import analyze_bundle
 from ipa_forge.patch.loader import PatchLoadError, load_patch_definition
+
+
+def _clean_error(e: Exception) -> NoReturn:
+    message = " ".join(str(e).splitlines())
+    typer.secho(f"error: {message}", fg=typer.colors.RED, err=True)
+    raise typer.Exit(code=1) from None
+
 
 app = typer.Typer(help="Mach-O Objective-C hook verification (catches silent no-ops on version drift).")
 
@@ -61,9 +70,8 @@ def hooks_verify(
         try:
             bundle = load_bundle(app_path)
             definition = load_patch_definition(patches)
-        except (ValueError, PatchLoadError) as e:
-            typer.secho(f"error: {e}", fg=typer.colors.RED, err=True)
-            raise typer.Exit(code=1) from None
+        except (ValueError, OSError, KeyError, PatchLoadError) as e:
+            _clean_error(e)
         decls = [HookDecl(h.class_name, h.selector, h.kind, h.added, h.required) for h in (definition.hooks or [])]
         if not decls:
             typer.echo(
@@ -72,7 +80,10 @@ def hooks_verify(
                 else "No hooks declared in this definition (add a `hooks:` section)."
             )
             raise typer.Exit(code=0)
-        analysis = analyze_bundle(bundle)
+        try:
+            analysis = analyze_bundle(bundle)
+        except (ValueError, OSError, subprocess.CalledProcessError) as e:
+            _clean_error(e)
         results = verify_hooks(analysis, decls)
         if json_output:
             typer.echo(json.dumps({"hooks": [asdict(r) for r in results if not required_only or not r.ok]}, indent=2))
@@ -123,7 +134,25 @@ def hooks_audit(
     the app binary. Catches hooks the author wrote but a newer app version
     broke. With --patches, also catches hooks the author wrote but forgot to
     declare in the `hooks:` block -- those never get checked by --dry-run."""
+    definition = None
+    if patches is not None:
+        try:
+            definition = load_patch_definition(patches)
+        except (PatchLoadError, OSError, ValueError) as e:
+            _clean_error(e)
     decls = scan_hook_sources(dylib_src)
+    if definition is not None:
+        declared_by_key = {(h.class_name, h.selector, h.kind): h for h in (definition.hooks or [])}
+        decls = [
+            replace(
+                d,
+                required=declared_by_key[(d.class_name, d.selector, d.kind)].required,
+                added=d.added or declared_by_key[(d.class_name, d.selector, d.kind)].added,
+            )
+            if (d.class_name, d.selector, d.kind) in declared_by_key
+            else d
+            for d in decls
+        ]
     if not decls:
         typer.echo(
             json.dumps({"hooks": [], "undeclared": []}) if json_output else "No hook calls found in the sources."
@@ -131,32 +160,36 @@ def hooks_audit(
         raise typer.Exit(code=0)
     with tempfile.TemporaryDirectory(prefix="ipa_forge_hooks_") as tmp:
         app_path = _extract_or_use(ipa, app_dir, Path(tmp))
-        bundle = load_bundle(app_path)
-        analysis = analyze_bundle(bundle)
+        try:
+            bundle = load_bundle(app_path)
+            analysis = analyze_bundle(bundle)
+        except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as e:
+            _clean_error(e)
     results = verify_hooks(analysis, decls)
+    declared = None
+    if definition is not None:
+        declared = {(h.class_name, h.selector, h.kind) for h in (definition.hooks or [])}
+    undeclared = (
+        [d for d in decls if (d.class_name, d.selector, d.kind) not in declared] if declared is not None else []
+    )
+    bad_required = [r for r in results if r.blocking and r.required]
+    mistyped = [r for r in results if r.type_issues]
     if json_output:
-        declared = None
-        if patches is not None:
-            definition = load_patch_definition(patches)
-            declared = {(h.class_name, h.selector) for h in (definition.hooks or [])}
-        undeclared = [d for d in decls if declared is not None and (d.class_name, d.selector) not in declared]
         typer.echo(
             json.dumps({"hooks": [asdict(r) for r in results], "undeclared": [asdict(d) for d in undeclared]}, indent=2)
         )
-        type_bad = any(r.type_issues for r in results)
-        raise typer.Exit(code=1 if undeclared or type_bad else 0)
+        raise typer.Exit(code=1 if undeclared or mistyped or bad_required else 0)
     statuses = Counter(r.status for r in results)
     typer.echo(f"{len(results)} hooks found in sources: " + ", ".join(f"{k}={v}" for k, v in sorted(statuses.items())))
     for r in results:
         if not r.ok:
             typer.secho(
                 f"[{r.status:16}] {r.class_name} {'+' if r.kind == 'class' else '-'}[{r.selector}]  {r.detail}",
-                fg=typer.colors.YELLOW,
+                fg=typer.colors.RED if r.blocking and r.required else typer.colors.YELLOW,
             )
 
     # Block signatures that disagree with the method's ABI compile fine and
     # corrupt memory at runtime -- always fatal.
-    mistyped = [r for r in results if r.type_issues]
     if mistyped:
         typer.echo("")
         typer.secho(
@@ -170,13 +203,14 @@ def hooks_audit(
             for issue in r.type_issues:
                 typer.secho(f"    - {issue}", fg=typer.colors.RED)
 
-    if patches is None:
-        if mistyped:
+    if bad_required:
+        typer.secho(f"{len(bad_required)} required hook(s) failed to attach", fg=typer.colors.RED)
+
+    if definition is None:
+        if mistyped or bad_required:
             raise typer.Exit(code=1)
         return
-    definition = load_patch_definition(patches)
-    declared = {(h.class_name, h.selector) for h in (definition.hooks or [])}
-    undeclared = [d for d in decls if (d.class_name, d.selector) not in declared]
+    assert patches is not None
     if undeclared:
         typer.echo("")
         typer.secho(
@@ -188,7 +222,7 @@ def hooks_audit(
             typer.secho(f"  {d.class_name} {'+' if d.kind == 'class' else '-'}[{d.selector}]", fg=typer.colors.RED)
         raise typer.Exit(code=1)
     typer.echo(f"\nAll {len(decls)} source hooks are declared in {patches.name}'s `hooks:` block.")
-    if mistyped:
+    if mistyped or bad_required:
         raise typer.Exit(code=1)
 
 
@@ -210,8 +244,11 @@ def hooks_find(
     'attaches per verify' but does nothing on device."""
     with tempfile.TemporaryDirectory(prefix="ipa_forge_hooks_") as tmp:
         app_path = _extract_or_use(ipa, app_dir, Path(tmp))
-        bundle = load_bundle(app_path)
-        analysis = analyze_bundle(bundle)
+        try:
+            bundle = load_bundle(app_path)
+            analysis = analyze_bundle(bundle)
+        except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as e:
+            _clean_error(e)
 
     lookups = []
     for selector in selectors:
@@ -224,6 +261,12 @@ def hooks_find(
                 inst.append(name)
             if selector in c.cls:
                 cls.append(name)
+        for category in analysis.categories:
+            label = category.class_name or f"category {category.name}"
+            if selector in category.inst:
+                inst.append(label)
+            if selector in category.cls:
+                cls.append(label)
 
         similar = sorted(s for s in analysis.selectors if selector in s and s != selector)[:10]
         if json_output:
@@ -283,6 +326,44 @@ def hooks_find(
         typer.echo(json.dumps(lookups, indent=2))
 
 
+def _replace_hooks_block(text: str, block: str) -> str:
+    """Replace the top-level `hooks:` block while preserving surrounding YAML."""
+    lines = text.splitlines(keepends=True)
+    start: int | None = None
+    for i, line in enumerate(lines):
+        if line.startswith("hooks:") or line.startswith("hooks :"):
+            start = i
+            break
+    if start is None:
+        if not text:
+            return block
+        return text + ("" if text.endswith("\n\n") else "\n" if text.endswith("\n") else "\n\n") + block
+    end = start + 1
+    while end < len(lines):
+        line = lines[end]
+        if line.strip() == "" or line[:1] in (" ", "\t"):
+            end += 1
+            continue
+        break
+    return "".join(lines[:start]) + block + "".join(lines[end:])
+
+
+def _write_definition_atomic(path: Path, text: str) -> None:
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+        ) as f:
+            f.write(text)
+            tmp_path = Path(f.name)
+        load_patch_definition(tmp_path)
+        tmp_path.replace(path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
 @app.command("manifest")
 def hooks_manifest(
     dylib_src: Path = typer.Option(..., "--dir", exists=True, help="Directory of tweak sources (*.m)"),
@@ -308,7 +389,11 @@ def hooks_manifest(
 
     required_set: set[tuple[str, str]] = set()
     if required:
-        for line in required.read_text().splitlines():
+        try:
+            required_text = required.read_text()
+        except OSError as e:
+            _clean_error(e)
+        for line in required_text.splitlines():
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
@@ -328,9 +413,12 @@ def hooks_manifest(
     block = "\n".join(lines) + "\n"
 
     if inplace:
-        text = inplace.read_text()
-        head = text.split("\nhooks:\n", 1)[0]
-        inplace.write_text(head + "\n" + block)
+        try:
+            text = inplace.read_text(encoding="utf-8")
+            new_text = _replace_hooks_block(text, block)
+            _write_definition_atomic(inplace, new_text)
+        except (OSError, UnicodeError, PatchLoadError, ValueError) as e:
+            _clean_error(e)
         typer.echo(f"wrote {len(decls)} hooks into {inplace}")
         raise typer.Exit(code=0)
 
@@ -359,28 +447,37 @@ def hooks_diff(
         try:
             old_path = resolve_app_path(old_ipa, old_app_dir, Path(tmp) / "old")
             new_path = resolve_app_path(new_ipa, new_app_dir, Path(tmp) / "new")
-        except ValueError as e:
-            typer.secho(f"error: {e}", fg=typer.colors.RED, err=True)
-            raise typer.Exit(code=1) from None
-        bundle_old = load_bundle(old_path)
-        bundle_new = load_bundle(new_path)
-        definition = load_patch_definition(patches)
-        decls = [HookDecl(h.class_name, h.selector, h.kind, h.added, h.required) for h in (definition.hooks or [])]
-        if not decls:
-            typer.echo("No hooks declared in the definition (add a `hooks:` section).")
-            raise typer.Exit(code=0)
-        old_results = {r.class_name + r.selector: r for r in verify_hooks(analyze_bundle(bundle_old), decls)}
-        new_results = {r.class_name + r.selector: r for r in verify_hooks(analyze_bundle(bundle_new), decls)}
+        except (ValueError, OSError, subprocess.CalledProcessError) as e:
+            _clean_error(e)
+        try:
+            bundle_old = load_bundle(old_path)
+            bundle_new = load_bundle(new_path)
+            definition = load_patch_definition(patches)
+            decls = [HookDecl(h.class_name, h.selector, h.kind, h.added, h.required) for h in (definition.hooks or [])]
+            if not decls:
+                typer.echo("No hooks declared in the definition (add a `hooks:` section).")
+                raise typer.Exit(code=0)
+            old_results = {
+                (r.class_name, r.selector, r.kind): r for r in verify_hooks(analyze_bundle(bundle_old), decls)
+            }
+            new_results = {
+                (r.class_name, r.selector, r.kind): r for r in verify_hooks(analyze_bundle(bundle_new), decls)
+            }
+        except (ValueError, OSError, KeyError, PatchLoadError, subprocess.CalledProcessError) as e:
+            _clean_error(e)
 
     regressed = 0
+    required_regressed = 0
     for d in decls:
-        key = d.class_name + d.selector
+        key = (d.class_name, d.selector, d.kind)
         old = old_results.get(key)
         new = new_results.get(key)
         if old is None or new is None:
             continue
         if old.ok and not new.ok:
             regressed += 1
+            if d.required:
+                required_regressed += 1
             typer.secho(
                 f"[{old.status:14} -> {new.status:14}] {d.class_name} "
                 f"{'+' if d.kind == 'class' else '-'}[{d.selector}]  REGRESSED",
@@ -392,5 +489,11 @@ def hooks_diff(
                 f"{'+' if d.kind == 'class' else '-'}[{d.selector}]",
                 fg=typer.colors.YELLOW,
             )
-    typer.echo(f"{regressed} hook(s) regressed" + (" — required hook broken" if regressed else "."))
-    raise typer.Exit(code=1 if regressed else 0)
+    if required_regressed:
+        suffix = " — required hook broken"
+    elif regressed:
+        suffix = " (non-required only; exit 0)"
+    else:
+        suffix = "."
+    typer.echo(f"{regressed} hook(s) regressed{suffix}")
+    raise typer.Exit(code=1 if required_regressed else 0)

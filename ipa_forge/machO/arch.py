@@ -30,8 +30,13 @@ class ArchNotFoundError(Exception):
 
 
 def arch_name(binary: lief.MachO.Binary) -> str:
-    """Canonical arch name (e.g. "arm64") for a parsed Mach-O slice."""
-    return _ARCH_NAMES.get(binary.header.cpu_type, str(binary.header.cpu_type))
+    """Canonical arch name (e.g. "arm64", "arm64e") for a parsed Mach-O slice."""
+    cpu_type = binary.header.cpu_type
+    if cpu_type == lief.MachO.Header.CPU_TYPE.ARM64:
+        subtype = getattr(binary.header, "cpu_subtype", 0) & 0x00FFFFFF
+        if subtype == 2:  # CPU_SUBTYPE_ARM64E
+            return "arm64e"
+    return _ARCH_NAMES.get(cpu_type, str(cpu_type))
 
 
 def require_slice(fat: lief.MachO.FatBinary, index: int) -> lief.MachO.Binary:
@@ -55,7 +60,11 @@ def load_macho(path: Path, arch: str | None = None) -> lief.MachO.Binary:
         raise NotMachOError(f"{path} is not a valid Mach-O file")
 
     if len(fat) == 1:
-        return require_slice(fat, 0)
+        binary = require_slice(fat, 0)
+        actual = arch_name(binary)
+        if arch is not None and actual != arch:
+            raise ArchNotFoundError(f"Architecture '{arch}' not found in {path}; available: [{actual}]")
+        return binary
 
     available = [arch_name(require_slice(fat, i)) for i in range(len(fat))]
     if arch is None:
@@ -88,6 +97,10 @@ def slice_byte_range(path: Path, arch: str | None = None) -> tuple[int, int]:
         raise NotMachOError(f"{path} is not a valid Mach-O file")
 
     if len(fat) == 1:
+        binary = require_slice(fat, 0)
+        actual = arch_name(binary)
+        if arch is not None and actual != arch:
+            raise ArchNotFoundError(f"Architecture '{arch}' not found in {path}; available: [{actual}]")
         return 0, path.stat().st_size
 
     binary = load_macho(path, arch)

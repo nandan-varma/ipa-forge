@@ -18,7 +18,7 @@ def _analysis() -> MachOAnalysis:
                 name="DemoWindow", super_name="«external»", inst={"motionEnded:withEvent:": "v@:q@"}
             ),
         },
-        classnames={"DemoThing", "DemoChild", "DemoGone", "DemoWalkMissed"},
+        classnames={"DemoThing", "DemoChild", "DemoGone", "DemoWalkMissed", "DemoResponse"},
         selectors={
             "doIt:",
             "makeIt",

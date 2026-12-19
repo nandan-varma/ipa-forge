@@ -8,7 +8,7 @@ import warnings
 from pathlib import Path
 
 from ipa_forge.bundle.models import AppBundle, MachOTarget
-from ipa_forge.signing.profile import ProfilePool
+from ipa_forge.signing.profile import ProfilePool, bundle_id_matches, validate_identity_matches_profile
 from ipa_forge.signing.provider import SigningProvider, SignResult
 from ipa_forge.signing.reconcile import reconcile_entitlements
 
@@ -69,16 +69,18 @@ def sign_bundle(
     changes anything.
     """
     main_profile, main_profile_path = profiles.select_for(bundle.bundle_id)
+    validate_identity_matches_profile(main_profile, identity)
 
     results: list[SignResult] = []
     for target in bundle.executables:
         if target.kind in _PROFILE_BEARING_KINDS:
             if target.bundle_id:
                 profile, profile_path = profiles.select_for(target.bundle_id)
+                validate_identity_matches_profile(profile, identity)
                 # F6: legacy single-profile mode uses the lone profile for
                 # every target even when it doesn't authorize this one -- warn
                 # so a mismatched extension doesn't silently ship uninstallable.
-                if len(profiles.entries) == 1 and profile.bundle_id_pattern not in ("*", target.bundle_id):
+                if len(profiles.entries) == 1 and not bundle_id_matches(profile.bundle_id_pattern, target.bundle_id):
                     warnings.warn(
                         f"profile '{profile.name}' does not authorize '{target.bundle_id}' but will be "
                         "embedded anyway (single-profile mode); supply a matching --profile for it",
@@ -102,6 +104,8 @@ def sign_bundle(
         if debuggable and target.kind == "main" and profile.entitlements.get("get-task-allow") is True:
             reconciled["get-task-allow"] = True
         result = provider.sign(sign_target_path(target), reconciled, identity)
+        result.bundle_id = target.bundle_id or bundle.bundle_id
+        result.profile_uuid = profile.uuid
         results.append(result)
         if target.kind == "main":
             bundle.entitlements = reconciled
