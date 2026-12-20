@@ -55,7 +55,7 @@ and URL query parameters are not logged.
 ```bash
 scripts/device-install spotify --recover-install --development-logs --seconds 60
 # Capture again without rebuilding or reinstalling:
-scripts/device-install --signed build/device/spotify_9.1.94_dev.ipa \
+scripts/device-install --signed build/device/spotify_9.2.10_dev.ipa \
   --launch-only --development-logs --seconds 180
 ```
 
@@ -87,8 +87,8 @@ profile authorizes it, which is what lets `devicectl --console` attach.
 ```json
 {
   "apps": {
-    "spotify": {"ipa": "~/Downloads/com.spotify.client_9.1.94_und3fined.ipa"},
-    "youtube": {"ipa": "~/Downloads/com.google.ios.youtube_21.38.2_und3fined.ipa",
+    "spotify": {"ipa": "~/Downloads/com.spotify.client_v9.2.10_und3fined.ipa"},
+    "youtube": {"ipa": "~/Downloads/com.google.ios.youtube_21.50.4_und3fined.ipa",
                 "patches": "patches/youtube/youtube.yaml"}
   }
 }
