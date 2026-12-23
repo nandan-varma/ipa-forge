@@ -17,6 +17,11 @@ export function baseOptions(): BaseLayoutProps {
         url: "https://pypi.org/project/ipa-forge/",
         external: true,
       },
+      {
+        text: "by Nandan Varma",
+        url: "https://www.nandan.fyi/projects/ipa-forge",
+        external: true,
+      },
     ],
   };
 }

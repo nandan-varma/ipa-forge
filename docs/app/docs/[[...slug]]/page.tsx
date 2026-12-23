@@ -20,6 +20,16 @@ export default async function Page(props: {
   const MDXContent = page.data.body;
   const markdownUrl = `${page.url}.md`;
   const githubUrl = `https://github.com/nandan-varma/ipa-forge/blob/main/docs/content/docs/${page.path}`;
+  const pageTitle = `${page.data.title} | ipa-forge`;
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    name: pageTitle,
+    description: page.data.description,
+    url: `https://ipa-forge.nandan.fyi${page.url}`,
+    isPartOf: { "@type": "WebSite", name: "ipa-forge", url: "https://ipa-forge.nandan.fyi" },
+    author: { "@type": "Person", name: "Nandan Varma", url: "https://www.nandan.fyi" },
+  };
 
   return (
     <DocsPage
@@ -33,6 +43,10 @@ export default async function Page(props: {
         path: `docs/content/docs/${page.path}`,
       }}
     >
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+      />
       <DocsTitle>{page.data.title}</DocsTitle>
       <DocsDescription>{page.data.description}</DocsDescription>
       <div className="flex flex-row items-center gap-2 border-b pt-2 pb-6">
@@ -58,21 +72,32 @@ export async function generateMetadata(props: {
   if (!page) notFound();
 
   const url = page.url;
+  const title = `${page.data.title} | ipa-forge`;
+  const image = {
+    url: "/opengraph-image",
+    width: 1200,
+    height: 630,
+    alt: "ipa-forge — data-driven iOS IPA patcher",
+  };
 
   return {
     title: page.data.title,
     description: page.data.description,
     alternates: { canonical: url },
     openGraph: {
-      title: page.data.title,
+      title,
       description: page.data.description,
       url,
       type: "article",
+      siteName: "ipa-forge",
+      locale: "en_US",
+      images: [image],
     },
     twitter: {
       card: "summary_large_image",
-      title: page.data.title,
+      title,
       description: page.data.description,
+      images: [image],
     },
   };
 }

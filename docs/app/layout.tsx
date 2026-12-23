@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 
 const siteUrl = "https://ipa-forge.nandan.fyi";
 const description =
-  "A generic, data-driven iOS IPA patcher: extract a .ipa, apply version-aware patches from external YAML (binary byte patches, resource replace/add/remove, dylib injection), and re-sign the result for AltStore Classic sideloading.";
+  "A data-driven iOS IPA patcher: apply version-aware YAML patches (binary, resources, dylib injection) and re-sign IPAs for AltStore Classic.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
